@@ -1,0 +1,15 @@
+{
+  "kind": "review",
+  "protocol_version": 99,
+  "review_id": "review-unsupported",
+  "repository": { "id": "fixture", "fingerprint": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+  "base_sha": "1111111111111111111111111111111111111111",
+  "head_sha": "2222222222222222222222222222222222222222",
+  "analyzer": { "analyzer_id": "pi-architecture-review", "analyzer_version": "0.1.0", "config_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
+  "ruleset": { "id": "fixture-rules", "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" },
+  "outcome": "completed",
+  "findings": [],
+  "evidence": [],
+  "coverage": [],
+  "diagnostics": []
+}

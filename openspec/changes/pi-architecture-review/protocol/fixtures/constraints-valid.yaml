@@ -1,0 +1,19 @@
+schema_version: 1
+rules:
+  - id: ARCH-001
+    description: UI layer must not depend on persistence implementation
+    applies_to:
+      languages: [JAVA]
+      paths: ["src/ui/**"]
+    subject:
+      module: ui
+    relation: DEPENDS_ON
+    object:
+      module: persistence
+    effect: forbid
+    source: "architecture/overview.md#layers"
+    exceptions:
+      - waiver_id: WAIVER-2026-004
+        approved_by: architecture-board
+        reason: Temporary migration adapter until the replacement is available
+        expires_on: "2026-12-31"

@@ -1,0 +1,16 @@
+{
+  "kind": "review",
+  "protocol_version": 1,
+  "review_id": "review-003",
+  "repository": { "id": "fixture", "fingerprint": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+  "base_sha": "1111111111111111111111111111111111111111",
+  "head_sha": "2222222222222222222222222222222222222222",
+  "analyzer": { "analyzer_id": "pi-architecture-review", "analyzer_version": "0.1.0", "config_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
+  "ruleset": { "id": "fixture-rules", "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" },
+  "preparation_ids": ["prep-001"],
+  "outcome": "completed",
+  "findings": [],
+  "evidence": [],
+  "coverage": [{ "id": "spatial-complete", "component": "spatial", "status": "complete", "scope": "JAVA source and configured relations", "included": ["JAVA"], "excluded": [] }],
+  "diagnostics": []
+}

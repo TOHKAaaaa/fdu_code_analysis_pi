@@ -1,0 +1,11 @@
+{
+  "kind": "readiness",
+  "protocol_version": 1,
+  "request_id": "prep-002",
+  "repository": { "id": "fixture", "fingerprint": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+  "range": { "base_sha": "1111111111111111111111111111111111111111", "head_sha": "2222222222222222222222222222222222222222" },
+  "analysis": { "analyzer_id": "osana-py", "analyzer_version": "1.0.0", "config_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
+  "readiness": "not_ready",
+  "missing": ["spatial.head", "history.through_head"],
+  "diagnostics": [{ "stage": "preflight", "code": "PREPARATION_MISSING", "severity": "warning", "message": "Required prepared data is missing for the requested commits." }]
+}

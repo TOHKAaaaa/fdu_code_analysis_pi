@@ -1,0 +1,16 @@
+{
+  "kind": "review",
+  "protocol_version": 1,
+  "review_id": "review-002",
+  "repository": { "id": "fixture", "fingerprint": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+  "base_sha": "1111111111111111111111111111111111111111",
+  "head_sha": "2222222222222222222222222222222222222222",
+  "analyzer": { "analyzer_id": "pi-architecture-review", "analyzer_version": "0.1.0", "config_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
+  "ruleset": { "id": "fixture-rules", "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" },
+  "preparation_ids": ["prep-001"],
+  "outcome": "partial",
+  "findings": [{ "kind": "unknown", "id": "F-abcdef0123456789", "title": "Historical relation unresolved", "summary": "The history query was truncated before the requested head.", "evidence_ids": [], "coverage_ids": ["history-incomplete"], "unknown_reason": "budget_reached", "detail": "History coverage ends before the requested head SHA.", "history_state": { "kind": "unknown", "scope": "tracked relation history through head", "reason": "Budget stopped the query before the full range." } }],
+  "evidence": [],
+  "coverage": [{ "id": "history-incomplete", "component": "history", "status": "partial", "scope": "identifier evolution through head", "commit_range": { "from": "1111111111111111111111111111111111111111", "through": "2222222222222222222222222222222222222222" }, "reason": "Query budget reached before all eligible commits were checked." }],
+  "diagnostics": [{ "stage": "history", "code": "HISTORY_BUDGET_REACHED", "severity": "warning", "message": "History query stopped at the configured budget boundary.", "retryable": true }]
+}

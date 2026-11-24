@@ -1,0 +1,11 @@
+schema_version: 1
+rules:
+  - description: This rule has no stable ID, applicable scope, relation, effect, or source
+    subject:
+      module: ui
+    object:
+      module: persistence
+    exceptions:
+      - waiver_id: WAIVER-2026-004
+        approved_by: architecture-board
+        reason: Missing expiry date
