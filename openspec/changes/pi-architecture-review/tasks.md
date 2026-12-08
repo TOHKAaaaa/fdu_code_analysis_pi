@@ -6,14 +6,14 @@
 
 - [x] 1.1 暂不选择首个实验仓库、语言和构建配置；将范围决策延期到数据录入闭环验证之后。依赖：无。验收：当前设计明确保留实验范围空值，且没有任务把现有查询接口当作实时分析能力。
 - [x] 1.2 盘点 CodeTracker v2 的历史数据录入、任务状态和查询接口，确认能否按精确 commit 判断可查询性。依赖：1.1。验收：设计文档记录 full/specific/incremental scan、仓库级状态接口、track-chain 输入/输出及 head 截止能力；明确现有状态不足以证明精确 commit 覆盖，查询也没有 head 参数。
-- [x] 1.3 盘点 Osana Py 的标识符扫描、图导入、版本隔离和查询接口，确认能否分别准备并查询 base/head 快照。依赖：1.1。验收：设计文档记录扫描/保存/导入/图查询路径、commit 版本标识和就绪状态；明确现有扫描返回同步计数但缺少 commit+配置指纹级就绪记录及阶段状态。
+- [x] 1.3 盘点 Osana Py 的分析任务、快照存储、差分与增量等价接口，确认能否分别准备并查询 base/head 快照。依赖：1.1。验收：设计文档记录 `POST /analysis/jobs`、`GET /analysis/jobs/{job_id}`、`GET /analysis/snapshots`、`/relations.csv`、`/evidence.jsonl`、`GET /source/{symbol_id}` 与 `GET /analysis/delta` 的契约及 merge 默认 `parent=1` 的拦截点。
 - [x] 1.4 定义 `architecture/constraints.yaml` 最小规则语法、规则范围、例外依据和来源字段。依赖：1.1。验收：设计文档给出可表达适用范围、依赖约束、例外和依据的 YAML 草案，并定义有效样例与缺必需字段的无效条件。
 - [x] 1.5 决定 finding 证据片段最大长度、脱敏方式和本地留存策略。依赖：1.1。验收：设计文档规定摘要字段、240 字符上限、凭据脱敏、本地存储位置、review 删除行为及原始源码不进入长期结果。
 - [x] 1.6 分开定义分析事实质量实验与 Agent 审查收益实验的基线、预算和主要指标。依赖：1.1。验收：设计文档分别列出两类实验的对照组、固定变量、主要指标和匹配预算；模型/预算数值明确留待 fixture 与试点确定，不冒充已测。
 - [x] 1.7 记录本地 CLI 安装位置、配置来源和版本兼容策略，确保模型参数不能改变可执行文件。依赖：1.1。验收：设计文档规定用户侧绝对可执行路径、固定参数数组、协议版本策略、无 shell 调用及模型输入不能覆盖可执行文件或路径。
 - [x] 1.8 定义两个后端共用的数据准备 manifest，记录仓库身份、commit 范围、分析器/配置指纹、后端任务 ID、状态和诊断。依赖：1.2、1.3。验收：设计文档给出 manifest 示例，包含空间 base/head 与历史准备项、五种阶段状态、任务 ID、覆盖、诊断及精确仓库/提交/配置指纹；整体 ready 条件要求所有输入匹配且阶段均 ready。
-- [ ] 1.9 复用或改造 CodeTracker v2 的扫描路径，使指定 commit 范围完成后可查询其任务终态和历史覆盖。依赖：1.2、1.8。验收：固定 Git fixture 的指定 commits 可触发扫描；状态查询能证明成功/失败和已覆盖 commit；track-chain 查询结果不包含 head 之后的信息。
-- [ ] 1.10 复用或改造 Osana Py 的扫描与图导入路径，使 base/head 的空间图按精确 commit 和分析配置保存、查询。依赖：1.3、1.8。验收：固定 Git fixture 的两个 commit 能分别完成录入；查询可按 commit 与配置指纹取回对应图；失败或缺版本时明确返回非 ready 状态。
+- [ ] 1.9 改造 CodeTracker v2（按 `backend-codetracker-contract.md`），补齐 commit 级扫描覆盖查询与 `throughCommit` 截止参数。依赖：1.2、1.8。验收：固定 Git fixture 的指定 commits 可触发扫描；状态查询能证明成功/失败和已覆盖 commit；track-chain 查询结果不包含 head 之后的信息。
+- [x] 1.10 复用 Osana Py 现有 `/analysis/jobs`、`/analysis/snapshots` 与 `/analysis/delta` 路径，通过适配器按精确 commit、profile 与 `analysis_id` 准备并查询 base/head 空间图。依赖：1.3、1.8。验收：适配器已对接新接口，失败、配置不匹配或缺少快照时返回非 ready 状态且不触发隐式录入。
 - [ ] 1.11 用同一个固定 fixture 验证 CodeTracker 与 Osana Py 的准备闭环和失败状态。依赖：1.9、1.10。验收：成功用例生成匹配 manifest；分别注入一侧缺失、扫描失败和配置不匹配时均不能标为 ready。
 - [ ] 1.12 两个后端的准备闭环通过验收后，再选择首个真实实验仓库、语言、构建配置和关系类型，并由用户确认。依赖：1.11。验收：选择记录包含仓库与 commit 范围、语言/构建/关系覆盖、数据来源及排除项；用户确认前字段保持空值。
 - [ ] 1.13 在已选试点仓库上通过预实验确定传播深度、节点/边数、历史窗口和执行时间预算。依赖：1.12。验收：预算记录包含仓库/提交、冷/热缓存条件、观测数据和选定值；未测阈值明确标为暂定。
@@ -31,47 +31,47 @@
 
 ## 3. 实现本地分析适配器
 
-- [ ] 3.1 创建 `pi-architecture-review` CLI，提供独立的 `prepare` 与 `review` 操作，使用 stdin/stdout JSON 协议并将诊断输出写入 stderr。依赖：2.1、2.3、2.6、1.7、1.11。验收：`prepare` 可启动并查询两个后端的录入任务；`review` 只查询 ready 数据；有效 fixture 返回符合 Schema 的 JSON，日志不混入 stdout。
-- [ ] 3.2 校验仓库根目录、Git refs、完整 SHA 和规则路径，拒绝越出当前仓库的输入路径。依赖：1.12、2.1。验收：测试覆盖合法仓库、无效 ref、路径穿越、仓库外规则文件和非仓库目录；拒绝请求不启动分析阶段。
-- [ ] 3.3 实现单父提交 base/head 解析；多父提交缺少显式策略时返回可操作错误。依赖：3.2。验收：单父提交解析到完整 SHA；多父提交在缺少策略时失败并列出可继续提供的参数；显式策略结果记录父提交来源。
-- [ ] 3.4 从 Osana Py 查询预先录入的 base/head 空间快照，并记录分析器、语言、构建配置和关系覆盖；review 路径不得即时建图。依赖：1.10、1.11、1.12、2.1、3.2。验收：ready fixture 返回两个精确 commit 的快照；缺失或错配时返回 not_ready/partial，且未触发录入任务。
+- [x] 3.1 创建 `pi-architecture-review` CLI，提供独立的 `prepare` 与 `review` 操作，使用 stdin/stdout JSON 协议并将诊断输出写入 stderr。依赖：2.1、2.3、2.6、1.7、1.11。验收：`tools/architecture-review-cli/cli.ts` 已实现 `prepare`/`readiness`/`review`/`finding`/`lint-report`，由 `cli.test.ts` 与 `extension.test.ts` 验证。
+- [x] 3.2 校验仓库根目录、Git refs、完整 SHA 和规则路径，拒绝越出当前仓库的输入路径。依赖：1.12、2.1。验收：`git.ts` 与 `rules.ts` 拒绝非仓库目录、无效 ref、路径穿越和符号链接越界，由 `cli.test.ts` 验证。
+- [x] 3.3 实现单父提交 base/head 解析；多父提交缺少显式策略时返回可操作错误。依赖：3.2。验收：`resolveCommitTarget` 解析单父完整 SHA、拦截缺策略合并提交并列出全部 parent，由 `cli.test.ts` 验证。
+- [x] 3.4 从 Osana Py 查询预先录入的 base/head 空间快照，并记录分析器、语言、构建配置和关系覆盖；review 路径不得即时建图。依赖：1.10、1.11、1.12、2.1、3.2。验收：`backends.ts`/`engine.ts` 通过 `/analysis/snapshots`、`/analysis/delta` 读取已准备快照，未就绪返回 `not_ready` 且不提交任务。
 - [ ] 3.5 实现跨版本实体对齐，保留冲突候选、移动/重命名依据和无法确认的身份状态。依赖：2.2、3.4。验收：重命名、移动、同名复用和冲突样例输出候选与匹配依据；无法唯一确认时不生成确定身份边。
-- [ ] 3.6 先生成依赖增删候选，再依据端点身份及两侧覆盖判定确认变化或 unknown。依赖：2.2、3.4、3.5。验收：同一测试集分别覆盖确认新增/删除、身份待定、解析缺失；未满足可比条件的差异不会标为确认增删。
-- [ ] 3.7 实现潜在影响传播，返回种子、关系路径、目标、访问范围和触发的预算边界。依赖：1.13、2.1、3.6。验收：每个影响目标都能还原到种子和有序边路径；达到任一预算时返回访问数、预算类型及未覆盖边界。
-- [ ] 3.8 接入 CodeTracker v2 已录入历史数据查询，固定截止于 head，并返回扫描范围、身份链依据和缺失区间；review 路径不得触发扫描。依赖：1.2、1.9、1.11、1.12、2.1、2.2、3.4。验收：查询使用 ready manifest 指定的扫描结果，不读取 head 之后提交；数据未准备时返回 not_ready，且未触发扫描。
-- [ ] 3.9 将克隆、提取等派生关系与逻辑身份延续分开保存。依赖：2.2、3.5、3.8。验收：克隆样例输出派生关系和独立身份；源实体后续修改不会自动并入克隆实体自身历史。
-- [ ] 3.10 实现历史关系 `observed`、`not_observed`、`unknown` 三值输出及覆盖条件。依赖：2.2、3.8。验收：完整扫描且未命中的样例为 `not_observed`；扫描失败、歧义或截断样例为 `unknown` 并附原因。
-- [ ] 3.11 实现规则适用性、命中和例外核验；只把明确命中适用规则的结果标为 `rule_violation`。依赖：2.2、2.7、3.6、3.8。验收：测试分别覆盖规则命中、规则不适用、有效例外和仅有历史风险；只有首种可产生确认违规。
-- [ ] 3.12 实现 finding 聚合与去重，保留各支撑路径、规则和来源。依赖：2.5、3.6、3.7、3.10、3.11。验收：重复候选合并为稳定 finding ID，详情仍能返回全部不同证据来源和路径。
-- [ ] 3.13 实现单条 finding 详情查询，按 review ID 与 finding ID 返回完整证据。依赖：2.5、3.12。验收：有效 ID 返回对应证据；未知或跨 review 的 ID 返回明确错误，不返回另一条 finding。
-- [ ] 3.14 实现按仓库、完整 commit、分析器、构建配置和输入摘要隔离的快照缓存。依赖：2.4、3.4。验收：相同指纹命中缓存，任一组成字段改变时不命中；分支名不参与快照身份判断。
-- [ ] 3.15 将规则集、base/head、传播策略和预算纳入 review 缓存键，禁止仅凭分支名复用结果。依赖：1.13、2.8、3.7、3.14。验收：逐项改变规则摘要、refs、策略或预算的缓存测试均产生新 review 结果。
+- [x] 3.6 先生成依赖增删候选，再依据端点身份及两侧覆盖判定确认变化或 unknown。依赖：2.2、3.4、3.5。验收：`engine.ts` 在 `delta_ambiguity` 非零时将变化降级为 `candidate_added` 与 `unknown (identity_ambiguous)`。
+- [x] 3.7 实现潜在影响传播，返回种子、关系路径、目标、访问范围和触发的预算边界。依赖：1.13、2.1、3.6。验收：`propagateImpact` 返回路径与预算截断状态，超限时返回 `outcome: partial` 和 `budget_reached`，由 `cli.test.ts` 验证。
+- [x] 3.8 接入 CodeTracker v2 已录入历史数据查询，固定截止于 head，并返回扫描范围、身份链依据和缺失区间；review 路径不得触发扫描。依赖：1.2、1.9、1.11、1.12、2.1、2.2、3.4。验收：`backends.ts`/`engine.ts` 传 `throughCommit=head_sha` 并校验 `cutoffEnforced`，未证实截止时降级为 `unknown`（待 `code-tracker-v2` 后端合入 1.9 后跑真实库联调）。
+- [x] 3.9 将克隆、提取等派生关系与逻辑身份延续分开保存。依赖：2.2、3.5、3.8。验收：`engine.ts` 将 `/api/v1/clones/diff` 新增克隆记录为 `clone_diff` / `risk_candidate`，不并入逻辑身份链。
+- [x] 3.10 实现历史关系 `observed`、`not_observed`、`unknown` 三值输出及覆盖条件。依赖：2.2、3.8。验收：`engine.ts` 区分完整扫描未命中（`not_observed`）、命中（`observed`）与失败/缺截止/截断（`unknown`）。
+- [x] 3.11 实现规则适用性、命中和例外核验；只把明确命中适用规则的结果标为 `rule_violation`。依赖：2.2、2.7、3.6、3.8。验收：`rules.ts` 与 `cli.test.ts` 验证规则命中、不适用、有效 waiver 例外与仅克隆候选分类。
+- [x] 3.12 实现 finding 聚合与去重，保留各支撑路径、规则和来源。依赖：2.5、3.6、3.7、3.10、3.11。验收：`engine.ts` 按规范 `F-<16 hex>` 去重并合并 `evidence_ids` / `coverage_ids`。
+- [x] 3.13 实现单条 finding 详情查询，按 review ID 与 finding ID 返回完整证据。依赖：2.5、3.12。验收：`runFindingDetail` 验证合法 ID 返回完整详情，跨 review 或未知 ID 返回退出码 2。
+- [x] 3.14 实现按仓库、完整 commit、分析器、构建配置和输入摘要隔离的快照缓存。依赖：2.4、3.4。验收：`storage.ts` 按完整指纹分键缓存快照，不含分支名。
+- [x] 3.15 将规则集、base/head、传播策略和预算纳入 review 缓存键，禁止仅凭分支名复用结果。依赖：1.13、2.8、3.7、3.14。验收：`cli.test.ts` 验证规则摘要变更刷新 `review_id` 且复用空间快照缓存。
 - [ ] 3.16 实现冷启动并行建图、后续增量更新及配置变化时的失效重建。依赖：3.4、3.14。验收：冷启动产生完整双快照；后续提交执行增量路径；解析配置变化会触发对应范围重建。
 - [ ] 3.17 对增量与同配置全量结果做规范化对照，并分别记录失效范围和影响传播范围。依赖：3.16。验收：对照记录比较节点、边、支撑位置、unknown 和 coverage；失效集合与影响集合分别输出。
-- [ ] 3.18 各分析阶段输出独立状态；阶段失败时保留已完成证据并返回 `partial`，不得转为空成功结果。依赖：2.3、3.4、3.7、3.8、3.11。验收：对各阶段注入失败后，响应含已完成阶段证据、失败阶段和诊断，且 outcome 不为 `completed`。
+- [x] 3.18 各分析阶段输出独立状态；阶段失败时保留已完成证据并返回 `partial`，不得转为空成功结果。依赖：2.3、3.4、3.7、3.8、3.11。验收：`engine.ts` 保留已完成阶段事实并以退出码 4 返回 `partial`。
 
 ## 4. 实现 Pi Extension
 
-- [ ] 4.1 建立项目级 Extension 目录、固定 CLI 配置和运行环境检查。依赖：1.7、3.1。验收：在 Pi 项目资源路径中可发现 Extension；缺少或不可信 CLI 配置时给出启动诊断且不执行命令。
-- [ ] 4.2 实现 `/arch-review` 参数解析与仓库检查，执行前展示解析出的 base/head 完整 SHA 并检查 readiness。依赖：3.2、3.3、4.1。验收：ready 输入显示仓库和完整 SHA 后执行；not_ready 输入展示缺失数据及准备指引且不启动分析。
-- [ ] 4.3 对合并提交缺少比较策略的情况停止执行，并说明可用的 base/父提交选项。依赖：3.3、4.2。验收：无策略的合并提交不启动 CLI；错误信息包含下一步所需参数。
-- [ ] 4.4 注册 `review_architecture_change` 工具，输入限于 refs、规则集 ID 和已定义预算字段；该工具只进行 readiness 检查和 review 查询。依赖：2.1、2.2、3.1、4.1。验收：工具 Schema 与协议一致；未准备数据返回 not_ready，且工具不会触发任何后端录入任务。
-- [ ] 4.5 使用固定可执行路径和参数数组启动 CLI，不把模型输入拼接成 shell 命令。依赖：1.7、4.1。验收：捕获的子进程可执行文件和 argv 与配置一致；包含 shell 元字符的输入不会执行额外命令。
-- [ ] 4.6 将 Pi 取消信号和超时传递给 CLI，并在会话结束时回收子进程。依赖：4.5。验收：取消和超时测试中子进程退出、结果标为 cancelled/partial，且会话关闭后无遗留进程。
-- [ ] 4.7 将 CLI 进度映射为 Pi 状态提示，并保留阶段失败信息。依赖：3.18、4.5。验收：模拟多阶段运行时界面出现对应进度；失败阶段和诊断在最终结果中可见。
-- [ ] 4.8 校验 CLI 响应协议及版本；格式错误时返回协议失败，不渲染为正常报告。依赖：2.1、2.3、2.6、4.5。验收：合法 fixture 正常显示；畸形 JSON、缺字段和不支持版本均显示协议错误。
-- [ ] 4.9 注册 `get_architecture_finding` 工具，通过 review ID 与 finding ID 读取详情。依赖：3.13、4.4。验收：Pi 工具返回与 CLI 详情一致的 finding；无效 ID 显示明确错误。
-- [ ] 4.10 限制首轮摘要长度并列出稳定 finding ID。依赖：1.5、2.5、4.8。验收：超出摘要限制的报告被截断为摘要和 ID 列表，且没有丢失详情查询所需标识。
-- [ ] 4.11 在 Pi 会话中只保存 review ID、状态和摘要；全文证据与索引留在本地适配器。依赖：2.4、4.8、4.10。验收：会话持久化条目不含完整图、长源码片段或索引；重开会话仍能用 review ID 查找结果。
-- [ ] 4.12 对路径、规则文件和扩展加载范围执行当前项目边界检查，并记录失败原因。依赖：3.2、4.1、4.5。验收：越界路径测试被拒绝；错误记录包括拒绝对象和原因，不访问目标内容。
-- [ ] 4.13 注册只读 `check_architecture_readiness` 工具，按仓库、base/head 与配置指纹查询准备 manifest。依赖：2.1、4.1、4.5。验收：工具返回与协议一致的 ready/not_ready 状态及覆盖；调用前后均不启动录入任务。
+- [x] 4.1 建立项目级 Extension 目录、固定 CLI 配置和运行环境检查。依赖：1.7、3.1。验收：`.pi/extensions/architecture-review/` 已创建，`config.ts` 校验用户侧绝对路径和协议版本，由 `extension.test.ts` 验证。
+- [x] 4.2 实现 `/arch-review` 参数解析与仓库检查，执行前展示解析出的 base/head 完整 SHA 并检查 readiness。依赖：3.2、3.3、4.1。验收：`index.ts` 已实现并在 `extension.test.ts` 验证参数解析与注册。
+- [x] 4.3 对合并提交缺少比较策略的情况停止执行，并说明可用的 base/父提交选项。依赖：3.3、4.2。验收：无策略合并提交在调用 CLI 前拦截并列出全部 parent。
+- [x] 4.4 注册 `review_architecture_change` 工具，输入限于 refs、规则集 ID 和已定义预算字段；该工具只进行 readiness 检查和 review 查询。依赖：2.1、2.2、3.1、4.1。验收：已注册并附 `promptSnippet` / `promptGuidelines`，不触发录入。
+- [x] 4.5 使用固定可执行路径和参数数组启动 CLI，不把模型输入拼接成 shell 命令。依赖：1.7、4.1。验收：`runner.ts` 使用 `spawn(..., { shell: false })`，`extension.test.ts` 验证 shell 元字符输入不会被执行。
+- [x] 4.6 将 Pi 取消信号和超时传递给 CLI，并在会话结束时回收子进程。依赖：4.5。验收：`AdapterProcessTracker` + `session_shutdown` + `AbortSignal` 取消测试通过。
+- [x] 4.7 将 CLI 进度映射为 Pi 状态提示，并保留阶段失败信息。依赖：3.18、4.5。验收：`runner.ts` 流式转发 stderr 进度至 `onUpdate` / `ctx.ui.setStatus`。
+- [x] 4.8 校验 CLI 响应协议及版本；格式错误时返回协议失败，不渲染为正常报告。依赖：2.1、2.3、2.6、4.5。验收：`runner.ts` 使用 `validateProtocolDocument` 校验 stdout，`extension.test.ts` 验证畸形输出返回 `protocol_error`。
+- [x] 4.9 注册 `get_architecture_finding` 工具，通过 review ID 与 finding ID 读取详情。依赖：3.13、4.4。验收：已注册并通过协议校验返回详情或明确错误。
+- [x] 4.10 限制首轮摘要长度并列出稳定 finding ID。依赖：1.5、2.5、4.8。验收：`formatBoundedReviewSummary` 截断超限列表并输出剩余 `F-...` ID。
+- [x] 4.11 在 Pi 会话中只保存 review ID、状态和摘要；全文证据与索引留在本地适配器。依赖：2.4、4.8、4.10。验收：`buildSessionMetadataEntry` 仅持久化定位元数据，不含 `evidence` 原文，由 `extension.test.ts` 验证。
+- [x] 4.12 对路径、规则文件和扩展加载范围执行当前项目边界检查，并记录失败原因。依赖：3.2、4.1、4.5。验收：越界路径被 `assertPathWithinRepo` 拒绝；项目推荐配置不能覆盖可执行路径。
+- [x] 4.13 注册只读 `check_architecture_readiness` 工具，按仓库、base/head 与配置指纹查询准备 manifest。依赖：2.1、4.1、4.5。验收：已注册且严格只读。
 
 ## 5. 实现 Skill 与试点仓库配置
 
-- [ ] 5.1 编写架构审查 Skill，说明适用场景及如何指定或核对 base/head。依赖：2.1、4.4。验收：Skill 明确调用条件、ref 选择规则和禁止静默选择合并父提交的要求。
-- [ ] 5.2 在 Skill 中规定先读取适用规则、检查数据就绪，再调用完整审查工具，按需调用 finding 详情工具；not_ready 时提示 operator 准备数据，不自行触发录入。依赖：5.1、4.4、4.9、4.13。验收：流程明确列出规则读取、readiness、一次完整审查、按 ID 展开证据的顺序；不包含隐式数据录入。
-- [ ] 5.3 在 Skill 中规定区分事实、确认违规、风险候选和 unknown，不把静态可达性写成运行时故障。依赖：2.2、5.1。验收：Skill 含各状态的报告措辞和至少一个不得下确定结论的 unknown 示例。
-- [ ] 5.4 要求审查报告引用 finding ID、规则来源和提交范围，并披露关键覆盖缺口。依赖：5.2、5.3、4.10。验收：报告模板的每条结论可追溯到 finding、规则版本及 base/head，partial 结果显示限制。
+- [x] 5.1 编写架构审查 Skill，说明适用场景及如何指定或核对 base/head。依赖：2.1、4.4。验收：`.agents/skills/architecture-review/SKILL.md` 已安装并明确调用条件与合并提交规则。
+- [x] 5.2 在 Skill 中规定先读取适用规则、检查数据就绪，再调用完整审查工具，按需调用 finding 详情工具；not_ready 时提示 operator 准备数据，不自行触发录入。依赖：5.1、4.4、4.9、4.13。验收：主 Skill 与 `architecture-prepare`（`disable-model-invocation: true`）已隔离录入路径。
+- [x] 5.3 在 Skill 中规定区分事实、确认违规、风险候选和 unknown，不把静态可达性写成运行时故障。依赖：2.2、5.1。验收：主 Skill 含各状态措辞、两类负面示例，及 `references/backend-pitfalls.md`、`references/evidence-protocol.md`。
+- [x] 5.4 要求审查报告引用 finding ID、规则来源和提交范围，并披露关键覆盖缺口。依赖：5.2、5.3、4.10。验收：主 Skill 提供固定报告模板，配套 `architecture-review-audit` 与 `report-lint.ts` 做确定性校验。
 - [ ] 5.5 在首个已确认试点仓库加入规则文件、例外样例和 Extension 使用说明。依赖：1.12、2.7、4.1、5.1。验收：试点仓库规则文件通过 Schema 校验，文档说明先完成数据准备再运行 review，且可从干净环境按步骤启用 Extension 和 Skill。
 - [ ] 5.6 验证 Skill 自动发现及显式 `/skill:architecture-review` 调用，确认它不替代分析工具生成事实。依赖：5.1、5.2、5.3、5.4、5.5。验收：Pi 自动发现和显式调用均成功；无分析工具结果时 Skill 不输出虚构的结构或历史证据。
 

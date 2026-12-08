@@ -9,12 +9,12 @@
 - 当前仓库是 Pi 单仓，`packages/coding-agent` 已提供 Extension 注册自定义工具、命令、生命周期回调、进度和结果渲染，以及项目级 Skill 加载能力。
 - 仓库中没有本变更的基线 OpenSpec 规范；本目录是一个新提案。
 - Pi 没有负责毕设所需的跨版本代码实体对齐、依赖图差分和架构规则判定的内建分析器。
-- `code-tracker-v2` 提供全量、指定 commits 和增量历史扫描入口，以及基于已录入标识符数据的历史查询；历史查询不是按 Pi 请求即时扫描源码。
-- `osana_py` 提供标识符扫描/保存和图导入、查询接口；这些接口也依赖预先录入的数据，不能假设在审查调用中即时构造目标版本图。
-- 两个系统都需要先验证精确 commit、分析配置和完成状态是否可查询；缺少的版本隔离、状态查询或数据录入能力需要通过对应后端改造补齐。
-- CodeTracker v2 的录入接口位于 `/api/v1/evolution-history/jobs`，提供 `/full-scan`、`/specific-commits-scan`、`/incremental-scan`、`/retry-failed` 和多进程全量扫描；启动响应只返回 `repoId`、任务 ID 和 `PENDING`。`GET /api/v1/repos/{repoId}/overview` 可读仓库最近扫描状态与进度，但这是仓库级最近状态，不足以证明某个指定 commit 或 commit 范围已完整覆盖。track-chain 查询为 `GET /api/v1/evolution-history/track-chains`，输入仓库、标识符名称/签名、路径及类型等过滤条件，没有 head/cutoff SHA 参数；因此当前接口不能单独保证结果截至审查 head。
-- Osana Py 的 `/parser/identifier-scans` 与 `/parser/save_identifiers` 接受 `repo_id`、Git ref `commit_id` 和可选语言/文件范围，解析后以完整 commit SHA 保存标识符；图关系导入位于 `/neo4j/import*`，图查询位于 `/code-graph/*` 与 `/neo4j/*`，按 `repoId` 解析租户数据库并将 ref 解析为 commit SHA，图数据以 commit 标识过滤。现有接口可以按精确 commit 发起录入和查询，但扫描响应是同步的计数与错误列表；目前未发现统一的 commit+分析配置指纹就绪记录或可轮询的扫描任务状态接口。Neo4j 数据库级 `ready` 不能替代某一 commit 的图录入完成证明。
-- 因此后端准备层需要补充共同 manifest/readiness 语义：CodeTracker 需要精确到 commit 覆盖的任务终态，并让历史查询具备截至 head 的约束；Osana Py 需要记录 commit、分析器/配置指纹、扫描与关系导入各阶段终态。Pi 的 review 只消费通过这些检查的既有数据。
+- `code-tracker-v2` 提供全量、指定 commits 和增量历史扫描入口，以及基于已录入标识符数据的多维历史查询；历史查询不是按 Pi 请求即时扫描源码。
+- `osana_py` 已提供异步快照任务、版本化快照存储与跨提交差分接口；这些接口读取预先构建的 `READY` 快照，不能假设在审查调用中即时构造目标版本图。
+- 两个系统都需要先验证精确 commit、分析配置和完成状态是否可查询；缺少的覆盖证明或截止能力需要通过对应后端改造补齐，或在适配器侧显式降级为 `not_ready`/`unknown`。
+- CodeTracker v2 的录入接口位于 `/api/v1/evolution-history/jobs`（`/full-scan`、`/specific-commits-scan`、`/incremental-scan`、`/retry-failed`、`/full-scan-multi-process`），并另提供 `POST /api/v1/unified-id/jobs/generate`、`POST /api/v1/co-changes/pairs/jobs/precompute`、`POST /api/v1/responsibility/jobs/full-materialization` 与 `POST /api/v1/function-splits/materialization-tasks`。查询接口除 `GET /api/v1/evolution-history/track-chains` 外，还包括 `GET /api/v1/evolution-history/commit-change-relations`、`GET /api/v1/co-changes/pairs/{list,details}`、`GET /api/v1/physical-co-changes/pairs/by-file`、`GET /api/v1/clones/diff`、`GET /api/v1/function-splits`（返回实时 `COMPLETED/INCOMPLETE` 语义）和 `GET /api/v1/tags/{commit,file}`。当前缺口集中在两处：① `GET /api/v1/repos/{repoId}/overview` 只是仓库级最近扫描状态，无法直接证明指定 commit 集合全部 `commit_scan_status = SUCCESS` 及相关物化任务已就绪；② `track-chains` 与 co-change 查询缺少 `throughCommit` 截止参数，不能单独保证结果不含审查 head 之后的提交信息。
+- Osana Py 已实现新的版本化分析链路：`POST /analysis/jobs`（202）提交按 `repo_id + ref + profile + configuration_ref` 标识的异步分析任务，`GET /analysis/jobs/{job_id}` 轮询任务状态（返回 `resolved_sha`、`analysis_id`、`state`、`phase`、`snapshot_id`、`provider_states`、`diagnostics`）；`GET /analysis/snapshots` 按 `repo_id + commit + profile` 列出 `READY`/`PARTIAL` 快照，支持 `/relations.csv`、`/evidence.jsonl`、`POST /query-v2` 和固定 Git blob 的 `GET /source/{symbol_id}`；`GET /analysis/delta` 直接对两个 `READY` 快照做符号与关系差分（配置不可比或缺快照返回 409，并返回 `ambiguous_symbol_groups`、`ambiguous_relation_groups` 和 `unavailable_sources`）；核心层另已实现 `compute_affected_units` 与 `verify_incremental_equivalence`。需注意 `/analysis/delta` 在未传 `base` 和 `parent` 时默认选择 `parent=1`，适配器必须在调用前拦截无策略的合并提交，并显式传入 `base` 或 `parent`。
+- 因此后端准备层直接复用 Osana Py 现有 `/analysis/jobs`、`/analysis/snapshots` 与 `/analysis/delta` 契约，并在共同 readiness manifest 中记录其 `profile`、`analysis_id`、`snapshot_id` 和 `provider_states`；CodeTracker v2 侧通过补充 commit 级覆盖查询与 `throughCommit` 截止参数（未具备时适配器显式返回 `not_ready`/`unknown`）补齐契约。Pi 的 review 只消费通过这些检查的既有数据。
 - `section/implement.tex` 目前是第五章提纲和待写提示，不是已经完成的 API 或部署规格。
 
 ### Constraints
@@ -112,7 +112,7 @@ Pi 会话保存 review ID、状态和简要摘要；完整结果及索引留在�
 
 ### 10. 首版规则采用受限 YAML DSL
 
-`architecture/constraints.yaml` 使用 `schema_version` 和 `rules[]`。每条规则有稳定 `id`、说明、`applies_to` 范围、`subject`/`object` 选择器、`relation`、`effect` 和来源。首版选择器仅支持路径 glob、语言、构建配置 ID、模块 ID 与实体类型；关系采用分析后端已声明的类型枚举。`effect` 只支持 `forbid` 与 `require`。例外必须引用已批准的 waiver ID、批准来源、理由和到期日，不能用自由文本直接绕过规则。
+`architecture/constraints.yaml` 使用 `schema_version` 和 `rules[]`。每条规则有稳定 `id`、说明、`applies_to` 范围、`subject`/`object` 选择器、`relation`（及可选 `relation_subtype`）、`effect` 和来源。首版选择器仅支持路径 glob、语言、构建配置 ID、profile ID、模块 ID 与实体类型；`relation` 采用 Osana Py 已声明的 11 种规范关系（`CALL`、`USE`、`IMPLEMENTS`、`HAS_MEMBER`、`IS_TYPE_OF`、`EXTENDS`、`CONTAINS`、`ANNOTATED_BY`、`SUPER`、`HAS_PARAMS`、`RETURNS`）以及显式展开到依赖关系族的聚合关系 `DEPENDS_ON`。`effect` 只支持 `forbid` 与 `require`。例外必须引用已批准的 waiver ID、批准来源、理由和到期日，不能用自由文本直接绕过规则。
 
 ```yaml
 schema_version: 1
@@ -121,10 +121,11 @@ rules:
     description: UI 层不得依赖存储实现
     applies_to:
       languages: [JAVA]
+      profiles: [java-bytecode-v1]
       paths: ["src/ui/**"]
     subject:
       module: ui
-    relation: depends_on
+    relation: DEPENDS_ON
     object:
       module: persistence
     effect: forbid
@@ -170,10 +171,10 @@ Extension 的本地配置只接受管理员/用户配置的可执行文件绝对
   "range": { "base_sha": "<full-sha>", "head_sha": "<full-sha>" },
   "analysis": { "analyzer_version": "<version>", "config_digest": "<sha256>" },
   "spatial": {
-    "base": { "status": "ready", "commit_sha": "<full-sha>", "task_id": "<task-id>", "config_digest": "<sha256>", "coverage": [] },
-    "head": { "status": "ready", "commit_sha": "<full-sha>", "task_id": "<task-id>", "config_digest": "<sha256>", "coverage": [] }
+    "base": { "status": "ready", "commit_sha": "<full-sha>", "task_id": "<job-id>", "profile": "java-bytecode-v1", "analysis_id": "<sha256-hex>", "snapshot_id": "<snapshot-id>", "config_digest": "<sha256>", "provider_states": {}, "coverage": [] },
+    "head": { "status": "ready", "commit_sha": "<full-sha>", "task_id": "<job-id>", "profile": "java-bytecode-v1", "analysis_id": "<sha256-hex>", "snapshot_id": "<snapshot-id>", "config_digest": "<sha256>", "provider_states": {}, "coverage": [] }
   },
-  "history": { "status": "ready", "through_sha": "<full-sha>", "task_id": "<task-id>", "config_digest": "<sha256>", "coverage": [] },
+  "history": { "status": "ready", "through_sha": "<full-sha>", "task_id": "<task-id>", "config_digest": "<sha256>", "materializations": {}, "coverage": [] },
   "readiness": "ready",
   "diagnostics": []
 }

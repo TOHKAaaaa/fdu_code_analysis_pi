@@ -73,6 +73,14 @@
         "status": { "enum": ["queued", "running", "ready", "partial", "failed"] },
         "commit_sha": { "$ref": "#/$defs/sha" },
         "task_id": { "type": ["string", "null"] },
+        "profile": { "type": "string", "minLength": 1 },
+        "analysis_id": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "snapshot_id": { "type": ["string", "null"] },
+        "configuration_ref": { "type": ["string", "null"] },
+        "provider_states": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
         "analyzer": { "$ref": "#/$defs/analysisIdentity" },
         "coverage": { "type": "array", "items": { "$ref": "#/$defs/coverage" } },
         "started_at": { "type": ["string", "null"], "format": "date-time" },
@@ -109,6 +117,11 @@
             "status": { "enum": ["queued", "running", "ready", "partial", "failed"] },
             "through_sha": { "$ref": "#/$defs/sha" },
             "task_id": { "type": ["string", "null"] },
+            "cutoff_enforced": { "type": "boolean" },
+            "materializations": {
+              "type": "object",
+              "additionalProperties": { "enum": ["ready", "not_ready", "partial", "failed", "not_applicable"] }
+            },
             "analyzer": { "$ref": "#/$defs/analysisIdentity" },
             "coverage": { "type": "array", "items": { "$ref": "#/$defs/coverage" } },
             "started_at": { "type": ["string", "null"], "format": "date-time" },
@@ -175,7 +188,7 @@
       "required": ["id", "kind", "producer", "summary", "locations", "coverage_ids"],
       "properties": {
         "id": { "type": "string", "minLength": 1 },
-        "kind": { "enum": ["source", "dependency_edge", "history_event", "identity_match", "rule", "diagnostic"] },
+        "kind": { "enum": ["source", "dependency_edge", "history_event", "identity_match", "rule", "diagnostic", "co_change", "clone_diff", "function_split", "responsibility_tag"] },
         "producer": { "type": "string", "minLength": 1 },
         "summary": { "type": "string", "maxLength": 240 },
         "locations": { "type": "array", "items": { "$ref": "#/$defs/sourceLocation" } },
@@ -212,7 +225,10 @@
       "required": ["kind", "relation", "from", "to"],
       "properties": {
         "kind": { "enum": ["confirmed_added", "confirmed_removed", "candidate_added", "candidate_removed", "unknown"] },
-        "relation": { "type": "string", "minLength": 1 },
+        "relation": { "enum": ["CALL", "USE", "IMPLEMENTS", "HAS_MEMBER", "IS_TYPE_OF", "EXTENDS", "CONTAINS", "ANNOTATED_BY", "SUPER", "HAS_PARAMS", "RETURNS", "DEPENDS_ON"] },
+        "relation_subtype": { "type": "string", "minLength": 1 },
+        "target_semantics": { "enum": ["exact", "may"] },
+        "site_id": { "type": "string", "minLength": 1 },
         "from": { "type": "string", "minLength": 1 },
         "to": { "type": "string", "minLength": 1 },
         "reason": { "type": "string" },
@@ -258,6 +274,24 @@
         "evidence": { "type": "array", "items": { "$ref": "#/$defs/evidenceReference" } },
         "coverage": { "type": "array", "items": { "$ref": "#/$defs/coverage" } },
         "diagnostics": { "type": "array", "items": { "$ref": "#/$defs/diagnostic" } },
+        "delta_ambiguity": {
+          "type": "object",
+          "required": ["ambiguous_symbol_groups", "ambiguous_relation_groups", "unavailable_sources"],
+          "properties": {
+            "ambiguous_symbol_groups": { "type": "integer", "minimum": 0 },
+            "ambiguous_relation_groups": { "type": "integer", "minimum": 0 },
+            "unavailable_sources": {
+              "type": "object",
+              "required": ["base", "target"],
+              "properties": {
+                "base": { "type": "array", "items": { "type": "string" } },
+                "target": { "type": "array", "items": { "type": "string" } }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
         "parent_strategy": { "type": "string" },
         "created_at": { "type": "string", "format": "date-time" }
       },

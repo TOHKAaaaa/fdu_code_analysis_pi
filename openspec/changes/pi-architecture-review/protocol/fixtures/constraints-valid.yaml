@@ -4,6 +4,7 @@ rules:
     description: UI layer must not depend on persistence implementation
     applies_to:
       languages: [JAVA]
+      profiles: [java-bytecode-v1]
       paths: ["src/ui/**"]
     subject:
       module: ui

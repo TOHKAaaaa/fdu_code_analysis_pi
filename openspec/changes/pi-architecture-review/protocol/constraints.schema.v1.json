@@ -14,12 +14,21 @@
   },
   "additionalProperties": false,
   "$defs": {
+    "language": {
+      "enum": ["C", "CPP", "JAVA", "TYPESCRIPT", "PYTHON"]
+    },
+    "profile": {
+      "enum": ["c-build-v1", "cpp-build-v1", "java-bytecode-v1", "typescript-node-v1", "python-package-v1"]
+    },
+    "relation": {
+      "enum": ["CALL", "USE", "IMPLEMENTS", "HAS_MEMBER", "IS_TYPE_OF", "EXTENDS", "CONTAINS", "ANNOTATED_BY", "SUPER", "HAS_PARAMS", "RETURNS", "DEPENDS_ON"]
+    },
     "selector": {
       "type": "object",
       "properties": {
         "path": { "type": "string", "minLength": 1 },
         "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
-        "language": { "type": "string", "minLength": 1 },
+        "language": { "$ref": "#/$defs/language" },
         "module": { "type": "string", "minLength": 1 },
         "entity_type": { "type": "string", "minLength": 1 }
       },
@@ -35,15 +44,17 @@
         "applies_to": {
           "type": "object",
           "properties": {
-            "languages": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
+            "languages": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/language" }, "uniqueItems": true },
+            "profiles": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/profile" }, "uniqueItems": true },
             "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
             "build_configs": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 }, "uniqueItems": true }
           },
-          "anyOf": [{ "required": ["languages"] }, { "required": ["paths"] }, { "required": ["build_configs"] }],
+          "anyOf": [{ "required": ["languages"] }, { "required": ["profiles"] }, { "required": ["paths"] }, { "required": ["build_configs"] }],
           "additionalProperties": false
         },
         "subject": { "$ref": "#/$defs/selector" },
-        "relation": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" },
+        "relation": { "$ref": "#/$defs/relation" },
+        "relation_subtype": { "type": "string", "minLength": 1 },
         "object": { "$ref": "#/$defs/selector" },
         "effect": { "enum": ["forbid", "require"] },
         "source": { "type": "string", "minLength": 1 },
