@@ -3,6 +3,8 @@ import { int, lit, obj, opt, str, union } from "../../../packages/schema/src/ind
 import { assertPathWithinRepo, resolveCommitTarget } from "../../../tools/architecture-review-cli/git.ts";
 import type {
 	FindingDetailResponse,
+	GitLineHistoryResponse,
+	HistoryFallbackMode,
 	OsanaProfileId,
 	ReadinessResponse,
 	ReviewEnvelope,
@@ -20,6 +22,8 @@ const ProfileSchema = union([
 	lit("python-package-v1"),
 ]);
 
+const HistoryFallbackSchema = union([lit("auto"), lit("git_log"), lit("none")]);
+
 const ReadinessParamsSchema = obj({
 	base: opt(str({ description: "Optional explicit base Git ref or full SHA." })),
 	head: opt(str({ description: "Target head Git ref or full SHA (defaults to HEAD)." })),
@@ -35,12 +39,14 @@ const ReviewParamsSchema = obj({
 	ruleset_path: opt(
 		str({ description: "Repository-relative path to constraints YAML (default architecture/constraints.yaml)." }),
 	),
+	history_fallback: opt(HistoryFallbackSchema),
 	budget: opt(
 		obj({
 			max_depth: opt(int({ minimum: 1, maximum: 10 })),
 			max_nodes: opt(int({ minimum: 1, maximum: 2000 })),
 			max_edges: opt(int({ minimum: 1, maximum: 5000 })),
 			max_history_entities: opt(int({ minimum: 1, maximum: 200 })),
+			max_git_log_commits: opt(int({ minimum: 1, maximum: 100 })),
 		}),
 	),
 });
@@ -53,12 +59,21 @@ const FindingParamsSchema = obj({
 	}),
 });
 
+const GitLineHistoryParamsSchema = obj({
+	path: str({ minLength: 1, description: "Repository-relative POSIX path to the source file." }),
+	start_line: int({ minimum: 1, description: "1-based inclusive start line number." }),
+	end_line: int({ minimum: 1, description: "1-based inclusive end line number (>= start_line)." }),
+	through: opt(str({ description: "Optional Git ref or full SHA cutoff (defaults to HEAD; prevents lookahead)." })),
+	max_commits: opt(int({ minimum: 1, maximum: 100, description: "Maximum number of commits to return (default 20)." })),
+});
+
 export interface ParsedCommandArgs {
 	base?: string;
 	head?: string;
 	parent?: number;
 	profile?: OsanaProfileId;
 	rulesetPath?: string;
+	historyFallback?: HistoryFallbackMode;
 }
 
 export function parseArchReviewCommandArgs(rawArgs: string): { ok: true; value: ParsedCommandArgs } | { ok: false; message: string } {
@@ -83,6 +98,12 @@ export function parseArchReviewCommandArgs(rawArgs: string): { ok: true; value: 
 			const next = tokens[++i];
 			if (!next) return { ok: false, message: "Missing value after --ruleset." };
 			parsed.rulesetPath = next;
+		} else if (token === "--history-fallback") {
+			const next = tokens[++i];
+			if (next !== "auto" && next !== "git_log" && next !== "none") {
+				return { ok: false, message: "Invalid --history-fallback value; expected auto, git_log, or none." };
+			}
+			parsed.historyFallback = next;
 		} else if (token.startsWith("--")) {
 			return { ok: false, message: `Unknown option: ${token}` };
 		} else {
@@ -231,6 +252,26 @@ export function formatFindingDetail(detail: FindingDetailResponse): string {
 		for (const ev of detail.evidence) {
 			const locs = ev.locations.map((l) => `${l.path}:${l.start_line}${l.symbol ? ` (${l.symbol})` : ""}`).join(", ");
 			lines.push(`- [${ev.id}/${ev.kind}/${ev.producer}] ${ev.summary}${locs ? ` @ ${locs}` : ""}`);
+		}
+	}
+	return lines.join("\n");
+}
+
+export function formatGitLineHistory(doc: GitLineHistoryResponse): string {
+	const lines = [
+		`Git line history (${doc.mode}, fallback without cross-file unified_id)`,
+		`Repository: ${doc.repository.id}`,
+		`Target: ${doc.path}:${doc.start_line}-${doc.end_line}`,
+		`Through SHA: ${doc.through_sha} (cutoff_enforced=true)`,
+		`Commits: ${doc.commits.length}${doc.truncated ? " (truncated)" : ""}`,
+	];
+	for (const commit of doc.commits) {
+		lines.push(`- ${commit.commit_sha.slice(0, 12)} | ${commit.author_date.slice(0, 10)} | ${commit.subject}`);
+	}
+	if (doc.diagnostics.length > 0) {
+		lines.push("Diagnostics:");
+		for (const diag of doc.diagnostics) {
+			lines.push(`- [${diag.severity}] ${diag.stage}/${diag.code}: ${diag.message}`);
 		}
 	}
 	return lines.join("\n");
@@ -421,11 +462,13 @@ export default function architectureReviewExtension(pi: ExtensionAPI): void {
 				parent?: number;
 				profile?: OsanaProfileId;
 				ruleset_path?: string;
+				history_fallback?: HistoryFallbackMode;
 				budget?: {
 					max_depth?: number;
 					max_nodes?: number;
 					max_edges?: number;
 					max_history_entities?: number;
+					max_git_log_commits?: number;
 				};
 			};
 			const cfgResult = loadTrustedUserConfig();
@@ -475,6 +518,7 @@ export default function architectureReviewExtension(pi: ExtensionAPI): void {
 					profile: resolved.profile,
 					configuration_ref: resolved.configurationRef,
 					ruleset_path: resolved.rulesetPath,
+					...(params.history_fallback ? { history_fallback: params.history_fallback } : {}),
 					backends: resolved.backends,
 					store_dir: cfgResult.config.store_dir,
 					...(params.budget ? { budget: params.budget } : {}),
@@ -579,6 +623,86 @@ export default function architectureReviewExtension(pi: ExtensionAPI): void {
 		},
 	});
 
+	pi.registerTool({
+		name: "get_git_line_history",
+		label: "Get Git Line History",
+		description:
+			"Read-only fallback history lookup using `git log -L <start>,<end>:<path> <through>` for languages outside CodeTracker v2 (e.g. TypeScript/Python) or repositories without scanned CodeTracker v2 history. Enforces repo path containment and head SHA cutoff.",
+		promptSnippet:
+			"Query line-range Git history (`git log -L`) through a fixed SHA as a fallback when CodeTracker v2 is unavailable or language is unsupported",
+		promptGuidelines: [
+			"Use when CodeTracker v2 does not support the language (non-C/C++/Java) or has not scanned the repository.",
+			"Disclose that git log -L is a line-range fallback and does not provide cross-file unified_id, co-change, or clone tracking.",
+		],
+		parameters: GitLineHistoryParamsSchema as never,
+		async execute(_toolCallId, rawParams, signal, _onUpdate, ctx) {
+			const params = rawParams as {
+				path: string;
+				start_line: number;
+				end_line: number;
+				through?: string;
+				max_commits?: number;
+			};
+
+			const cfgResult = loadTrustedUserConfig();
+			if (cfgResult.kind === "error") {
+				return {
+					content: [{ type: "text", text: `Configuration error [${cfgResult.code}]: ${cfgResult.message}` }],
+					details: { ok: false, code: cfgResult.code },
+				};
+			}
+
+			const pathCheck = assertPathWithinRepo(ctx.cwd, params.path);
+			if (!pathCheck.ok) {
+				return {
+					content: [{ type: "text", text: `Path error: ${pathCheck.message}` }],
+					details: { ok: false, code: "PATH_OUT_OF_REPO" },
+				};
+			}
+
+			const runResult = await runTrustedAdapter(
+				cfgResult.config,
+				"git-history",
+				{
+					cwd: ctx.cwd,
+					path: pathCheck.relativePosixPath,
+					start_line: params.start_line,
+					end_line: params.end_line,
+					...(params.through ? { through: params.through } : {}),
+					...(params.max_commits ? { max_commits: params.max_commits } : {}),
+				},
+				{ signal, tracker },
+			);
+
+			if (runResult.kind !== "protocol_ok") {
+				return {
+					content: [{ type: "text", text: buildAdapterErrorText(runResult) }],
+					details: { ok: false, kind: runResult.kind, exitCode: runResult.exitCode },
+				};
+			}
+
+			if (runResult.document.kind !== "git_line_history") {
+				return {
+					content: [
+						{ type: "text", text: `Protocol error: expected git_line_history document, got ${runResult.document.kind}.` },
+					],
+					details: { ok: false, kind: "protocol_error" },
+				};
+			}
+
+			return {
+				content: [{ type: "text", text: formatGitLineHistory(runResult.document) }],
+				details: {
+					ok: true,
+					mode: runResult.document.mode,
+					through_sha: runResult.document.through_sha,
+					commit_count: runResult.document.commits.length,
+					truncated: runResult.document.truncated,
+				},
+			};
+		},
+	});
+
 	pi.registerCommand("arch-review", {
 		description: "Run an architecture constraint review on prepared spatial and history evidence",
 		handler: async (args, ctx) => {
@@ -659,6 +783,7 @@ export default function architectureReviewExtension(pi: ExtensionAPI): void {
 					profile: resolved.profile,
 					configuration_ref: resolved.configurationRef,
 					ruleset_path: resolved.rulesetPath,
+					...(parsedArgs.value.historyFallback ? { history_fallback: parsedArgs.value.historyFallback } : {}),
 					backends: resolved.backends,
 					store_dir: cfgResult.config.store_dir,
 				},

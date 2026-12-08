@@ -21,7 +21,7 @@ Populate the two backends and write a verified `preparation_manifest` to local u
    - `java-bytecode-v1`
    - `typescript-node-v1`
    - `python-package-v1`
-3. CodeTracker v2 service URL and registered `codeTrackerRepoId`.
+3. CodeTracker v2 service URL and registered `codeTrackerRepoId` (required for full `unified_id`/co-change/clone tracking on **C, C++, and Java**; **TypeScript and Python** automatically use `git-log-fallback` via `git log -L`, and C/C++/Java can also fall back when `history_fallback` is `"auto"` or `"git_log"`).
 4. User-level trusted config at `~/.pi/agent/architecture-review.json` (never store credentials or executable overrides in the target repository).
 
 ## Procedure
@@ -34,6 +34,7 @@ Populate the two backends and write a verified `preparation_manifest` to local u
      "base": "<base-sha-or-ref>",
      "head": "<head-sha-or-ref>",
      "profile": "<profile-id>",
+     "history_fallback": "auto",
      "backends": {
        "osanaBaseUrl": "http://127.0.0.1:7778",
        "codeTrackerBaseUrl": "http://127.0.0.1:8080",
@@ -42,6 +43,7 @@ Populate the two backends and write a verified `preparation_manifest` to local u
      }
    }
    ```
+   Set `"history_fallback": "none"` if you want strict CodeTracker v2 enforcement without falling back to `git log -L`. Set `"history_fallback": "git_log"` (or omit `codeTrackerBaseUrl`) to prepare directly with `git log -L` line-range fallback.
    Invoke via:
    ```sh
    node --experimental-strip-types --no-warnings tools/architecture-review-cli/cli.ts prepare < prepare-request.json

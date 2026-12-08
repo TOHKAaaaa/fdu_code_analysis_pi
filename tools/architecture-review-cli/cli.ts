@@ -1,10 +1,12 @@
 import { readFileSync } from "node:fs";
 import {
 	type FindingDetailRequest,
+	type GitLineHistoryRequest,
 	type PrepareRequest,
 	type ReadinessRequest,
 	type ReviewRequest,
 	runFindingDetail,
+	runGitLineHistory,
 	runPrepare,
 	runReadiness,
 	runReview,
@@ -37,12 +39,12 @@ async function readStdinText(): Promise<string> {
 
 async function main(): Promise<void> {
 	const subcommand = process.argv[2];
-	if (!subcommand || !["prepare", "readiness", "review", "finding", "lint-report"].includes(subcommand)) {
+	if (!subcommand || !["prepare", "readiness", "review", "finding", "git-history", "lint-report"].includes(subcommand)) {
 		writeJsonStdout({
 			kind: "error",
 			protocol_version: 1,
 			code: "INVALID_SUBCOMMAND",
-			message: "Usage: cli.ts <prepare|readiness|review|finding|lint-report>",
+			message: "Usage: cli.ts <prepare|readiness|review|finding|git-history|lint-report>",
 		});
 		process.exit(EXIT_INVALID_INPUT);
 	}
@@ -135,6 +137,9 @@ async function main(): Promise<void> {
 				break;
 			case "finding":
 				actionResult = runFindingDetail(parsedInput as FindingDetailRequest);
+				break;
+			case "git-history":
+				actionResult = runGitLineHistory(parsedInput as GitLineHistoryRequest);
 				break;
 			default:
 				actionResult = {

@@ -6,7 +6,8 @@
     { "$ref": "#/$defs/preparationManifest" },
     { "$ref": "#/$defs/readiness" },
     { "$ref": "#/$defs/reviewEnvelope" },
-    { "$ref": "#/$defs/findingDetail" }
+    { "$ref": "#/$defs/findingDetail" },
+    { "$ref": "#/$defs/gitLineHistory" }
   ],
   "$defs": {
     "sha": { "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
@@ -188,7 +189,7 @@
       "required": ["id", "kind", "producer", "summary", "locations", "coverage_ids"],
       "properties": {
         "id": { "type": "string", "minLength": 1 },
-        "kind": { "enum": ["source", "dependency_edge", "history_event", "identity_match", "rule", "diagnostic", "co_change", "clone_diff", "function_split", "responsibility_tag"] },
+        "kind": { "enum": ["source", "dependency_edge", "history_event", "identity_match", "rule", "diagnostic", "co_change", "clone_diff", "function_split", "responsibility_tag", "git_line_history"] },
         "producer": { "type": "string", "minLength": 1 },
         "summary": { "type": "string", "maxLength": 240 },
         "locations": { "type": "array", "items": { "$ref": "#/$defs/sourceLocation" } },
@@ -324,6 +325,35 @@
         "review_id": { "type": "string", "minLength": 1 },
         "finding": { "$ref": "#/$defs/finding" },
         "evidence": { "type": "array", "items": { "$ref": "#/$defs/evidenceReference" } }
+      },
+      "additionalProperties": false
+    },
+    "gitLineHistoryCommit": {
+      "type": "object",
+      "required": ["commit_sha", "author_date", "subject"],
+      "properties": {
+        "commit_sha": { "$ref": "#/$defs/sha" },
+        "author_date": { "type": "string", "minLength": 1 },
+        "subject": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "gitLineHistory": {
+      "type": "object",
+      "required": ["kind", "protocol_version", "repository", "through_sha", "path", "start_line", "end_line", "mode", "cutoff_enforced", "truncated", "commits", "diagnostics"],
+      "properties": {
+        "kind": { "const": "git_line_history" },
+        "protocol_version": { "const": 1 },
+        "repository": { "$ref": "#/$defs/repoIdentity" },
+        "through_sha": { "$ref": "#/$defs/sha" },
+        "path": { "type": "string", "minLength": 1 },
+        "start_line": { "type": "integer", "minimum": 1 },
+        "end_line": { "type": "integer", "minimum": 1 },
+        "mode": { "enum": ["line_range", "file_follow"] },
+        "cutoff_enforced": { "const": true },
+        "truncated": { "type": "boolean" },
+        "commits": { "type": "array", "items": { "$ref": "#/$defs/gitLineHistoryCommit" } },
+        "diagnostics": { "type": "array", "items": { "$ref": "#/$defs/diagnostic" } }
       },
       "additionalProperties": false
     }

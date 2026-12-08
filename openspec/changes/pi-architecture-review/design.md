@@ -9,7 +9,8 @@
 - 当前仓库是 Pi 单仓，`packages/coding-agent` 已提供 Extension 注册自定义工具、命令、生命周期回调、进度和结果渲染，以及项目级 Skill 加载能力。
 - 仓库中没有本变更的基线 OpenSpec 规范；本目录是一个新提案。
 - Pi 没有负责毕设所需的跨版本代码实体对齐、依赖图差分和架构规则判定的内建分析器。
-- `code-tracker-v2` 提供全量、指定 commits 和增量历史扫描入口，以及基于已录入标识符数据的多维历史查询；历史查询不是按 Pi 请求即时扫描源码。
+- `code-tracker-v2` 提供全量、指定 commits 和增量历史扫描入口，以及基于已录入标识符数据的多维历史查询；历史查询不是按 Pi 请求即时扫描源码，且当前仅支持 **C、C++、Java**。
+- 因此，对于 `code-tracker-v2` 暂不支持的语言（如 TypeScript、Python）或尚未扫描入库的仓库，适配器内置只读的 **`git log -L <start>,<end>:<path> <head_sha>` 行号范围保底机制**（`analyzer_id: "git-log-fallback"`，支持按 Osana Py 的字节/行号范围回溯历史并严格截止于 `head_sha`，必要时退化为 `git log --follow`），同时对外暴露只读工具 `get_git_line_history`。保底结果显式标注 `coverage.status: "partial"` 与 `HISTORY_FALLBACK_GIT_LOG` 诊断，不冒充具备跨文件 `unified_id`、co-change 或克隆追踪能力。
 - `osana_py` 已提供异步快照任务、版本化快照存储与跨提交差分接口；这些接口读取预先构建的 `READY` 快照，不能假设在审查调用中即时构造目标版本图。
 - 两个系统都需要先验证精确 commit、分析配置和完成状态是否可查询；缺少的覆盖证明或截止能力需要通过对应后端改造补齐，或在适配器侧显式降级为 `not_ready`/`unknown`。
 - CodeTracker v2 的录入接口位于 `/api/v1/evolution-history/jobs`（`/full-scan`、`/specific-commits-scan`、`/incremental-scan`、`/retry-failed`、`/full-scan-multi-process`），并另提供 `POST /api/v1/unified-id/jobs/generate`、`POST /api/v1/co-changes/pairs/jobs/precompute`、`POST /api/v1/responsibility/jobs/full-materialization` 与 `POST /api/v1/function-splits/materialization-tasks`。查询接口除 `GET /api/v1/evolution-history/track-chains` 外，还包括 `GET /api/v1/evolution-history/commit-change-relations`、`GET /api/v1/co-changes/pairs/{list,details}`、`GET /api/v1/physical-co-changes/pairs/by-file`、`GET /api/v1/clones/diff`、`GET /api/v1/function-splits`（返回实时 `COMPLETED/INCOMPLETE` 语义）和 `GET /api/v1/tags/{commit,file}`。当前缺口集中在两处：① `GET /api/v1/repos/{repoId}/overview` 只是仓库级最近扫描状态，无法直接证明指定 commit 集合全部 `commit_scan_status = SUCCESS` 及相关物化任务已就绪；② `track-chains` 与 co-change 查询缺少 `throughCommit` 截止参数，不能单独保证结果不含审查 head 之后的提交信息。

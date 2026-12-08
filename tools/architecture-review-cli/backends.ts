@@ -66,6 +66,7 @@ export interface OsanaDeltaRelation {
 	source_kind?: string;
 	target_kind?: string;
 	source_line?: number;
+	source_end_line?: number;
 	capability?: {
 		language?: string;
 		relation: string;

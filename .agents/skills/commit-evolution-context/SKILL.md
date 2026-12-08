@@ -16,6 +16,7 @@ Use this skill to enrich architecture review `risk_candidate` findings with hist
 2. Anchor all source inspection to the exact review `head_sha` (and `base_sha`) using read-only Git commands (`git show`, `git diff`, `git log`). Never `checkout` or mutate the repo.
 3. Respect the head cutoff (`through_sha = head_sha`): never cite commits after `head_sha` when performing a commit-level architecture review (prevents lookahead bias).
 4. Historical context never creates a `rule_violation` on its own; it explains context or informs `risk_candidate` triage.
+5. **Backend selection & `git log -L` fallback**: CodeTracker v2 requires offline scanning and supports **C, C++, and Java** only. For **TypeScript, Python**, or unscanned repositories, use `get_git_line_history(path, start_line, end_line, through=head_sha)` as the read-only line-range fallback and explicitly note that cross-file `unified_id`, co-change, and clone detection are unavailable in fallback mode.
 
 ## Three Modes (Select Only What the Question Needs)
 

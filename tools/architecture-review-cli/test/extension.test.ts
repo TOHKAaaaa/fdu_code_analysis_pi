@@ -83,11 +83,12 @@ test("parseArchReviewCommandArgs handles base..head, single ref, and flags", () 
 		assert.equal(range.value.rulesetPath, "arch/c.yaml");
 	}
 
-	const mergeFlag = parseArchReviewCommandArgs("HEAD --parent 2");
+	const mergeFlag = parseArchReviewCommandArgs("HEAD --parent 2 --history-fallback git_log");
 	assert.equal(mergeFlag.ok, true);
 	if (mergeFlag.ok) {
 		assert.equal(mergeFlag.value.head, "HEAD");
 		assert.equal(mergeFlag.value.parent, 2);
+		assert.equal(mergeFlag.value.historyFallback, "git_log");
 	}
 
 	const badParent = parseArchReviewCommandArgs("HEAD --parent 0");
@@ -147,6 +148,7 @@ test("extension registers expected tools/command and bounds summary + session me
 	assert.deepEqual(registeredTools.sort(), [
 		"check_architecture_readiness",
 		"get_architecture_finding",
+		"get_git_line_history",
 		"review_architecture_change",
 	]);
 	assert.deepEqual(registeredCommands, ["arch-review"]);
@@ -231,6 +233,22 @@ test("runTrustedAdapter executes real cli.ts safely without shell interpretation
 		assert.equal(res.kind, "structured_error");
 		assert.equal(res.exitCode, 2);
 		assert.equal(res.message.includes("PWNED_MARKER"), false);
+
+		// Also verify real cli.ts git-history subcommand against the current repo.
+		const repoRoot = resolve(TEST_DIR, "../../..");
+		const gitHistRes = await runTrustedAdapter(cfg, "git-history", {
+			cwd: repoRoot,
+			path: "openspec/changes/pi-architecture-review/README.md",
+			start_line: 1,
+			end_line: 3,
+			max_commits: 5,
+		});
+		assert.equal(gitHistRes.kind, "protocol_ok");
+		if (gitHistRes.kind === "protocol_ok") {
+			assert.equal(gitHistRes.document.kind, "git_line_history");
+			assert.equal(gitHistRes.document.cutoff_enforced, true);
+			assert.ok(gitHistRes.document.commits.length >= 1);
+		}
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

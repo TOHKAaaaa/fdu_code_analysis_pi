@@ -7,7 +7,7 @@ import {
 } from "../../../tools/architecture-review-cli/protocol.ts";
 import type { TrustedCliConfig } from "./config.ts";
 
-export type AdapterSubcommand = "readiness" | "review" | "finding";
+export type AdapterSubcommand = "readiness" | "review" | "finding" | "git-history";
 
 export type AdapterRunResult =
 	| {

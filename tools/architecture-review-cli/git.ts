@@ -248,3 +248,172 @@ export function readGitBlobLines(
 	const to = Math.min(lines.length, Math.max(startLine, endLine));
 	return lines.slice(from, to).join("\n");
 }
+
+export function resolveSingleCommitSha(
+	cwd: string,
+	ref?: string,
+): { ok: true; repoRoot: string; repoFingerprint: string; sha: string } | { ok: false; code: string; message: string } {
+	const rootResult = resolveRepoRoot(cwd);
+	if (!rootResult.ok) {
+		return { ok: false, code: "NOT_A_GIT_REPO", message: rootResult.message };
+	}
+	const targetRef = ref?.trim() || "HEAD";
+	const shaRes = resolveFullSha(rootResult.repoRoot, targetRef);
+	if (!shaRes.ok) {
+		return { ok: false, code: "INVALID_REF", message: shaRes.message };
+	}
+	return {
+		ok: true,
+		repoRoot: rootResult.repoRoot,
+		repoFingerprint: computeRepoFingerprint(rootResult.repoRoot),
+		sha: shaRes.sha,
+	};
+}
+
+export function byteRangeToLineRange(
+	repoRoot: string,
+	commitSha: string,
+	relativePosixPath: string,
+	startByte: number,
+	endByte: number,
+): { startLine: number; endLine: number } | null {
+	try {
+		const buf = execFileSync("git", ["show", `${commitSha}:${relativePosixPath}`], {
+			cwd: repoRoot,
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		if (startByte < 0 || startByte > buf.length) return null;
+		const clampedEnd = Math.min(buf.length, Math.max(startByte, endByte));
+		let startLine = 1;
+		for (let i = 0; i < startByte; i++) {
+			if (buf[i] === 0x0a) startLine += 1;
+		}
+		let endLine = startLine;
+		const lastIdx = clampedEnd > startByte ? clampedEnd - 1 : startByte;
+		for (let i = startByte; i < lastIdx && i < buf.length; i++) {
+			if (buf[i] === 0x0a) endLine += 1;
+		}
+		return { startLine, endLine };
+	} catch {
+		return null;
+	}
+}
+
+export interface GitLineHistoryQueryResult {
+	ok: true;
+	mode: "line_range" | "file_follow";
+	path: string;
+	startLine: number;
+	endLine: number;
+	throughSha: string;
+	truncated: boolean;
+	commits: Array<{ commit_sha: string; author_date: string; subject: string }>;
+	fallbackNote?: string;
+}
+
+function parseDelimitedGitLog(stdout: string): Array<{ commit_sha: string; author_date: string; subject: string }> {
+	const commits: Array<{ commit_sha: string; author_date: string; subject: string }> = [];
+	const records = stdout.split("\x1e");
+	for (const rec of records) {
+		const trimmed = rec.trim();
+		if (!trimmed) continue;
+		const [sha, date, ...subjectParts] = trimmed.split("\x1f");
+		if (!sha || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha.trim().toLowerCase())) continue;
+		commits.push({
+			commit_sha: sha.trim().toLowerCase(),
+			author_date: (date ?? "").trim() || "unknown",
+			subject: subjectParts.join("\x1f").trim(),
+		});
+	}
+	return commits;
+}
+
+export function queryGitLineHistory(
+	repoRoot: string,
+	options: {
+		path: string;
+		startLine: number;
+		endLine: number;
+		throughSha: string;
+		maxCommits?: number;
+	},
+): GitLineHistoryQueryResult | { ok: false; code: string; message: string } {
+	const pathCheck = assertPathWithinRepo(repoRoot, options.path);
+	if (!pathCheck.ok) {
+		return { ok: false, code: "PATH_OUT_OF_REPO", message: pathCheck.message };
+	}
+	if (!Number.isInteger(options.startLine) || options.startLine < 1) {
+		return { ok: false, code: "INVALID_LINE_RANGE", message: `Invalid start_line: ${options.startLine}` };
+	}
+	if (!Number.isInteger(options.endLine) || options.endLine < options.startLine) {
+		return {
+			ok: false,
+			code: "INVALID_LINE_RANGE",
+			message: `Invalid end_line (${options.endLine}) for start_line (${options.startLine}).`,
+		};
+	}
+
+	const maxCommits = Math.max(1, Math.min(100, options.maxCommits ?? 20));
+	const relPath = pathCheck.relativePosixPath;
+	const formatArg = "--format=%x1e%H%x1f%aI%x1f%s";
+
+	// Primary path: git log -L <start>,<end>:<path> <throughSha> (strictly bounded at throughSha).
+	const lineRes = runGit(repoRoot, [
+		"log",
+		"--no-patch",
+		`-n`,
+		String(maxCommits + 1),
+		formatArg,
+		`-L`,
+		`${options.startLine},${options.endLine}:${relPath}`,
+		options.throughSha,
+	]);
+
+	if (lineRes.ok) {
+		const parsed = parseDelimitedGitLog(lineRes.stdout);
+		const truncated = parsed.length > maxCommits;
+		return {
+			ok: true,
+			mode: "line_range",
+			path: relPath,
+			startLine: options.startLine,
+			endLine: options.endLine,
+			throughSha: options.throughSha,
+			truncated,
+			commits: truncated ? parsed.slice(0, maxCommits) : parsed,
+		};
+	}
+
+	// Secondary path: file-level --follow history through throughSha when -L cannot map the line range.
+	const fileRes = runGit(repoRoot, [
+		"log",
+		"--follow",
+		`-n`,
+		String(maxCommits + 1),
+		formatArg,
+		options.throughSha,
+		"--",
+		relPath,
+	]);
+	if (fileRes.ok) {
+		const parsed = parseDelimitedGitLog(fileRes.stdout);
+		const truncated = parsed.length > maxCommits;
+		return {
+			ok: true,
+			mode: "file_follow",
+			path: relPath,
+			startLine: options.startLine,
+			endLine: options.endLine,
+			throughSha: options.throughSha,
+			truncated,
+			commits: truncated ? parsed.slice(0, maxCommits) : parsed,
+			fallbackNote: `git log -L failed (${lineRes.stderr || "line range unavailable"}); fell back to file-level --follow history.`,
+		};
+	}
+
+	return {
+		ok: false,
+		code: "GIT_LOG_FAILED",
+		message: `git log -L failed (${lineRes.stderr}) and file-level fallback failed (${fileRes.stderr}).`,
+	};
+}

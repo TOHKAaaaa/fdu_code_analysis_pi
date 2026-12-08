@@ -9,9 +9,16 @@ import {
 	type PropagationEdge,
 	propagateImpact,
 } from "./backends.ts";
-import { listRangeCommits, resolveCommitTarget } from "./git.ts";
+import {
+	byteRangeToLineRange,
+	listRangeCommits,
+	queryGitLineHistory,
+	resolveCommitTarget,
+	resolveSingleCommitSha,
+} from "./git.ts";
 import {
 	type AnalysisIdentity,
+	CODETRACKER_SUPPORTED_LANGUAGES,
 	computeFindingId,
 	computeReviewId,
 	type CoverageRecord,
@@ -25,6 +32,8 @@ import {
 	type EvidenceReference,
 	type Finding,
 	type FindingDetailResponse,
+	type GitLineHistoryResponse,
+	type HistoryFallbackMode,
 	type HistoryState,
 	type LanguageCode,
 	type MaterializationStatus,
@@ -53,6 +62,7 @@ export interface PrepareRequest {
 	profile: OsanaProfileId;
 	configuration_ref?: string;
 	analyzer_version?: string;
+	history_fallback?: HistoryFallbackMode;
 	backends: BackendEndpoints;
 	store_dir?: string;
 	poll_interval_ms?: number;
@@ -82,6 +92,7 @@ export interface ReviewRequest {
 	configuration_ref?: string;
 	analyzer_version?: string;
 	ruleset_path?: string;
+	history_fallback?: HistoryFallbackMode;
 	backends?: BackendEndpoints;
 	store_dir?: string;
 	budget?: {
@@ -89,6 +100,7 @@ export interface ReviewRequest {
 		max_nodes?: number;
 		max_edges?: number;
 		max_history_entities?: number;
+		max_git_log_commits?: number;
 	};
 }
 
@@ -96,6 +108,16 @@ export interface FindingDetailRequest {
 	review_id: string;
 	finding_id: string;
 	store_dir?: string;
+}
+
+export interface GitLineHistoryRequest {
+	cwd: string;
+	repo_id?: string;
+	path: string;
+	start_line: number;
+	end_line: number;
+	through?: string;
+	max_commits?: number;
 }
 
 const VALID_RELATIONS: ReadonlySet<string> = new Set<RelationName>([
@@ -409,15 +431,112 @@ export async function runPrepare(
 	}
 
 	async function prepareHistory(): Promise<PreparationManifest["history"]> {
+		const language = profileToLanguage(req.profile);
+		const fallbackMode: HistoryFallbackMode = req.history_fallback ?? "auto";
+		const startedAt = new Date().toISOString();
+
+		const buildGitLogFallbackItem = (
+			reasonMessage: string,
+			extraDiagnostics: DiagnosticRecord[] = [],
+		): PreparationManifest["history"] => ({
+			status: "ready",
+			through_sha: target.headSha,
+			task_id: `git-log-${target.headSha.slice(0, 12)}`,
+			cutoff_enforced: true,
+			materializations: {
+				unified_id: "not_applicable",
+				co_change: "not_applicable",
+				responsibility: "not_applicable",
+				function_split: "not_applicable",
+			},
+			analyzer: {
+				analyzer_id: "git-log-fallback",
+				analyzer_version: "git-log-L-v1",
+				config_digest: sha256Digest({ mode: "git-log-fallback", language, through_sha: target.headSha }),
+				languages: [language],
+				relations: ["GIT_LINE_HISTORY"],
+			},
+			coverage: [
+				{
+					id: "history-through-head",
+					component: "history",
+					status: "partial",
+					scope: "git log -L line-range history through head SHA (fallback; lacks cross-file unified_id, co-change, and clone semantics)",
+					commit_range: { from: target.baseSha, through: target.headSha },
+					reason: reasonMessage,
+				},
+			],
+			started_at: startedAt,
+			finished_at: new Date().toISOString(),
+			diagnostics: [
+				...extraDiagnostics,
+				{
+					stage: "history",
+					code: "HISTORY_FALLBACK_GIT_LOG",
+					severity: "warning",
+					message: reasonMessage,
+					commit_sha: target.headSha,
+				},
+			],
+		});
+
 		const historyAnalyzer: AnalysisIdentity = {
 			analyzer_id: "code-tracker-v2",
 			analyzer_version: req.analyzer_version || "1.0.0",
 			config_digest: sha256Digest({ repo: ctRepoId, through_sha: target.headSha }),
-			languages: [profileToLanguage(req.profile)],
+			languages: [language],
 			relations: ["EVOLUTION"],
 		};
 
+		// CodeTracker v2 currently supports C, C++, and Java only.
+		if (!CODETRACKER_SUPPORTED_LANGUAGES.has(language)) {
+			if (fallbackMode === "none") {
+				return {
+					status: "failed",
+					through_sha: target.headSha,
+					task_id: null,
+					cutoff_enforced: false,
+					analyzer: historyAnalyzer,
+					coverage: [],
+					started_at: startedAt,
+					finished_at: new Date().toISOString(),
+					diagnostics: [
+						{
+							stage: "prepare",
+							code: "CODETRACKER_LANGUAGE_UNSUPPORTED",
+							severity: "error",
+							message: `Language ${language} is not supported by CodeTracker v2 (C/CPP/JAVA only) and history_fallback is disabled.`,
+							commit_sha: target.headSha,
+						},
+					],
+				};
+			}
+			emitProgress(
+				options?.onProgress,
+				`[prepare] language ${language} unsupported by code-tracker-v2; selecting git log -L fallback`,
+			);
+			return buildGitLogFallbackItem(
+				`Language ${language} is outside CodeTracker v2 support (C/CPP/JAVA only); using git log -L line-range fallback through ${target.headSha.slice(0, 12)}.`,
+			);
+		}
+
+		if (fallbackMode === "git_log") {
+			emitProgress(options?.onProgress, "[prepare] history_fallback=git_log requested; selecting git log -L fallback");
+			return buildGitLogFallbackItem(
+				`Explicit git_log fallback selected; using git log -L line-range history through ${target.headSha.slice(0, 12)}.`,
+			);
+		}
+
 		if (!ctUrl) {
+			if (fallbackMode === "auto") {
+				emitProgress(
+					options?.onProgress,
+					"[prepare] code-tracker-v2 URL not configured; falling back to git log -L line-range history",
+				);
+				return buildGitLogFallbackItem(
+					"CodeTracker v2 base URL is not configured; falling back to git log -L line-range history.",
+				);
+			}
 			return {
 				status: "failed",
 				through_sha: target.headSha,
@@ -441,12 +560,28 @@ export async function runPrepare(
 
 		const client = new CodeTrackerClient(ctUrl, req.backends.timeoutMs);
 		const commits = listRangeCommits(target.repoRoot, target.baseSha, target.headSha);
-		const startedAt = new Date().toISOString();
 		emitProgress(options?.onProgress, `[prepare] checking code-tracker-v2 commit coverage (${commits.length} commits)`);
 
 		const initialCov = await client.getCommitCoverage(ctRepoId, commits, target.headSha, options?.signal);
 		if (!initialCov.ok && (initialCov.status === 404 || initialCov.status === 405)) {
 			const overview = await client.getRepoOverview(ctRepoId, options?.signal);
+			const diag: DiagnosticRecord = {
+				stage: "history",
+				code: "COMMIT_COVERAGE_UNAVAILABLE",
+				severity: "warning",
+				message: `CodeTracker v2 commit-coverage endpoint returned HTTP ${initialCov.status}; repo overview status=${overview.ok ? (overview.data.scanStatus?.status ?? "unknown") : "unavailable"}.`,
+				commit_sha: target.headSha,
+			};
+			if (fallbackMode === "auto") {
+				emitProgress(
+					options?.onProgress,
+					"[prepare] code-tracker-v2 commit-coverage unavailable; falling back to git log -L line-range history",
+				);
+				return buildGitLogFallbackItem(
+					"CodeTracker v2 commit-coverage endpoint is unavailable; falling back to git log -L line-range history.",
+					[diag],
+				);
+			}
 			return {
 				status: "partial",
 				through_sha: target.headSha,
@@ -465,15 +600,7 @@ export async function runPrepare(
 				],
 				started_at: startedAt,
 				finished_at: new Date().toISOString(),
-				diagnostics: [
-					{
-						stage: "history",
-						code: "COMMIT_COVERAGE_UNAVAILABLE",
-						severity: "warning",
-						message: `CodeTracker v2 commit-coverage endpoint returned HTTP ${initialCov.status}; repo overview status=${overview.ok ? (overview.data.scanStatus?.status ?? "unknown") : "unavailable"}.`,
-						commit_sha: target.headSha,
-					},
-				],
+				diagnostics: [diag],
 			};
 		}
 
@@ -484,6 +611,19 @@ export async function runPrepare(
 			emitProgress(options?.onProgress, `[prepare] triggering code-tracker-v2 scan for ${missing.length} commit(s)`);
 			const triggered = await client.triggerSpecificCommitsScan(ctRepoId, missing, options?.signal);
 			if (!triggered.ok) {
+				const diag: DiagnosticRecord = {
+					stage: "prepare",
+					code: triggered.code,
+					severity: "warning",
+					message: `Failed to trigger CodeTracker v2 specific-commits-scan: ${triggered.message}`,
+					commit_sha: target.headSha,
+				};
+				if (fallbackMode === "auto") {
+					return buildGitLogFallbackItem(
+						"CodeTracker v2 scan could not be triggered; falling back to git log -L line-range history.",
+						[diag],
+					);
+				}
 				return {
 					status: "failed",
 					through_sha: target.headSha,
@@ -493,15 +633,7 @@ export async function runPrepare(
 					coverage: [],
 					started_at: startedAt,
 					finished_at: new Date().toISOString(),
-					diagnostics: [
-						{
-							stage: "prepare",
-							code: triggered.code,
-							severity: "error",
-							message: `Failed to trigger CodeTracker v2 specific-commits-scan: ${triggered.message}`,
-							commit_sha: target.headSha,
-						},
-					],
+					diagnostics: [{ ...diag, severity: "error" }],
 				};
 			}
 			taskId = triggered.data.repoScanTaskId;
@@ -515,6 +647,19 @@ export async function runPrepare(
 		}
 
 		if (!coverage.ok) {
+			const diag: DiagnosticRecord = {
+				stage: "history",
+				code: coverage.code,
+				severity: "warning",
+				message: `CodeTracker v2 commit coverage check failed: ${coverage.message}`,
+				commit_sha: target.headSha,
+			};
+			if (fallbackMode === "auto") {
+				return buildGitLogFallbackItem(
+					"CodeTracker v2 service unavailable; falling back to git log -L line-range history.",
+					[diag],
+				);
+			}
 			return {
 				status: "failed",
 				through_sha: target.headSha,
@@ -524,15 +669,7 @@ export async function runPrepare(
 				coverage: [],
 				started_at: startedAt,
 				finished_at: new Date().toISOString(),
-				diagnostics: [
-					{
-						stage: "history",
-						code: coverage.code,
-						severity: "error",
-						message: `CodeTracker v2 commit coverage check failed: ${coverage.message}`,
-						commit_sha: target.headSha,
-					},
-				],
+				diagnostics: [{ ...diag, severity: "error" }],
 			};
 		}
 
@@ -541,6 +678,20 @@ export async function runPrepare(
 			mats[k] = normalizeMaterializationStatus(v);
 		}
 		const ready = coverage.data.allSuccessful;
+		if (!ready && fallbackMode === "auto") {
+			return buildGitLogFallbackItem(
+				`CodeTracker v2 scan coverage incomplete (missing=${coverage.data.missingCommitIds.length}, failed=${coverage.data.nonSuccessCommitIds.length}); falling back to git log -L line-range history.`,
+				[
+					{
+						stage: "history",
+						code: "HISTORY_COMMITS_INCOMPLETE",
+						severity: "warning",
+						message: `Incomplete CodeTracker v2 coverage: missing=${coverage.data.missingCommitIds.length}, failed=${coverage.data.nonSuccessCommitIds.length}.`,
+						commit_sha: target.headSha,
+					},
+				],
+			);
+		}
 		return {
 			status: ready ? "ready" : "partial",
 			through_sha: target.headSha,
@@ -829,6 +980,8 @@ export async function runReview(
 		maxEdges: req.budget?.max_edges ?? 500,
 	};
 	const maxHistoryEntities = req.budget?.max_history_entities ?? 20;
+	const maxGitLogCommits = req.budget?.max_git_log_commits ?? 20;
+	const historyFallback: HistoryFallbackMode = req.history_fallback ?? "auto";
 
 	const baseSnapKey: SnapshotCacheKey = {
 		repoFingerprint: target.repoFingerprint,
@@ -852,7 +1005,7 @@ export async function runReview(
 		rulesetDigest: rulesetMeta.digest,
 		parentStrategy: target.parentStrategy,
 		propagationPolicy: "forward_bfs_v1",
-		budget: { ...budget, maxHistoryEntities },
+		budget: { ...budget, maxHistoryEntities, maxGitLogCommits, historyFallback },
 	};
 
 	const cached = store.loadCachedReview(reviewCacheKey);
@@ -969,7 +1122,13 @@ export async function runReview(
 	const reviewDateIso = new Date().toISOString();
 	const language = profileToLanguage(req.profile);
 	const addedEdgeSeeds = new Set<string>();
-	const changedSymbolsForHistory: Array<{ name: string; filePath?: string; module?: string }> = [];
+	const changedSymbolsForHistory: Array<{
+		name: string;
+		filePath?: string;
+		module?: string;
+		startLine?: number;
+		endLine?: number;
+	}> = [];
 
 	if (delta) {
 		const hasAmbiguity =
@@ -1008,10 +1167,28 @@ export async function runReview(
 			const subtype = rel.capability?.subtype ?? rel.relation_subtype;
 			const targetSemantics = rel.target_semantics ?? (relationName === "CALL" ? "may" : "exact");
 			const sourcePath = rel.source_path ?? rel.evidence?.[0]?.source_range?.path;
-			const line = rel.source_line ?? rel.evidence?.[0]?.line ?? 1;
+			const sourceByteRange = rel.evidence?.[0]?.source_range;
+			const mappedRange =
+				sourcePath && sourceByteRange
+					? byteRangeToLineRange(
+							target.repoRoot,
+							target.headSha,
+							sourcePath,
+							sourceByteRange.start_byte,
+							sourceByteRange.end_byte,
+						)
+					: null;
+			const line = mappedRange?.startLine ?? rel.source_line ?? rel.evidence?.[0]?.line ?? 1;
+			const endLine = mappedRange?.endLine ?? rel.source_end_line ?? line;
 
 			addedEdgeSeeds.add(to);
-			changedSymbolsForHistory.push({ name: from.split(".").pop() || from, filePath: sourcePath, module: rel.source_module });
+			changedSymbolsForHistory.push({
+				name: from.split(".").pop() || from,
+				filePath: sourcePath,
+				module: rel.source_module,
+				startLine: line,
+				endLine,
+			});
 
 			if (!relationName) {
 				const unknownId = computeFindingId({
@@ -1268,10 +1445,8 @@ export async function runReview(
 		}
 	}
 
-	// Stage 3: On-demand CodeTracker v2 historical evidence strictly through head_sha
-	if (ctUrl && changedSymbolsForHistory.length > 0) {
-		emitProgress(options?.onProgress, "[review] querying code-tracker-v2 history through head SHA");
-		const ct = new CodeTrackerClient(ctUrl, req.backends?.timeoutMs);
+	// Stage 3: Historical evidence strictly through head_sha (CodeTracker v2 primary for C/C++/Java, git log -L fallback)
+	if (changedSymbolsForHistory.length > 0) {
 		const uniqueTargets = changedSymbolsForHistory.slice(0, maxHistoryEntities);
 		if (changedSymbolsForHistory.length > maxHistoryEntities) {
 			partial = true;
@@ -1283,24 +1458,292 @@ export async function runReview(
 			});
 		}
 
-		for (const item of uniqueTargets) {
-			const chainRes = await ct.queryTrackChains(
-				{
-					repoId: ctRepoId,
-					name: item.name,
-					filePath: item.filePath,
-					logicalModule: item.module,
-					throughCommit: target.headSha,
-				},
-				options?.signal,
-			);
-			if (!chainRes.ok) {
-				if (chainRes.status === 404) {
-					const notObsState: HistoryState = {
+		let fallbackDiagEmitted = false;
+		const emitFallbackDiag = (reason: string) => {
+			if (fallbackDiagEmitted) return;
+			fallbackDiagEmitted = true;
+			diagnostics.push({
+				stage: "history",
+				code: "HISTORY_FALLBACK_GIT_LOG",
+				severity: "warning",
+				message: reason,
+				commit_sha: target.headSha,
+			});
+		};
+
+		const runGitLogForItem = (
+			item: { name: string; filePath?: string; module?: string; startLine?: number; endLine?: number },
+			reasonMessage: string,
+		) => {
+			emitFallbackDiag(reasonMessage);
+			if (!item.filePath || !item.startLine) {
+				partial = true;
+				findings.push({
+					kind: "unknown",
+					id: computeFindingId({
+						kind: "unknown",
+						subject: item.name,
+						target: target.headSha,
+						relationOrRuleId: "git_log_missing_location",
+						sourceIdentity: item.filePath ?? "git-log-fallback",
+					}),
+					title: `Line range unavailable for git log fallback on ${item.name}`,
+					summary: "Cannot run git log -L without repository-relative file path and line range.",
+					evidence_ids: [],
+					coverage_ids: ["history-through-head"],
+					unknown_reason: "coverage_missing",
+					history_state: {
+						kind: "unknown",
+						scope: `git log -L fallback for ${item.name}`,
+						reason: "Missing file path or line range for line-level history tracing.",
+					},
+				});
+				return;
+			}
+
+			const startLine = item.startLine;
+			const endLine = item.endLine && item.endLine >= startLine ? item.endLine : startLine;
+			const gitRes = queryGitLineHistory(target.repoRoot, {
+				path: item.filePath,
+				startLine,
+				endLine,
+				throughSha: target.headSha,
+				maxCommits: maxGitLogCommits,
+			});
+
+			if (!gitRes.ok) {
+				partial = true;
+				findings.push({
+					kind: "unknown",
+					id: computeFindingId({
+						kind: "unknown",
+						subject: item.name,
+						target: target.headSha,
+						relationOrRuleId: "git_log_failed",
+						sourceIdentity: item.filePath,
+					}),
+					title: `git log -L history failed for ${item.name}`,
+					summary: gitRes.message,
+					evidence_ids: [],
+					coverage_ids: ["history-through-head"],
+					unknown_reason: "query_failed",
+					history_state: {
+						kind: "unknown",
+						scope: `git log -L ${startLine},${endLine}:${item.filePath}`,
+						reason: `${gitRes.code}: ${gitRes.message}`,
+					},
+				});
+				return;
+			}
+
+			if (gitRes.truncated) {
+				partial = true;
+				diagnostics.push({
+					stage: "history",
+					code: "GIT_LOG_HISTORY_TRUNCATED",
+					severity: "warning",
+					message: `git log -L ${startLine},${endLine}:${gitRes.path} truncated at max_git_log_commits=${maxGitLogCommits}.`,
+					commit_sha: target.headSha,
+				});
+			}
+			if (gitRes.fallbackNote) {
+				diagnostics.push({
+					stage: "history",
+					code: "GIT_LOG_FILE_FOLLOW_FALLBACK",
+					severity: "warning",
+					message: gitRes.fallbackNote,
+					commit_sha: target.headSha,
+				});
+			}
+
+			const scopeDesc = `git log -L ${startLine},${endLine}:${gitRes.path} (${gitRes.mode}, line-range fallback without cross-file unified_id)`;
+			if (gitRes.commits.length === 0) {
+				findings.push({
+					kind: "fact",
+					id: computeFindingId({
+						kind: "fact",
+						subject: item.name,
+						target: target.headSha,
+						relationOrRuleId: "git_line_history_not_observed",
+						sourceIdentity: `${gitRes.path}:${startLine}-${endLine}`,
+					}),
+					title: `No git log line history observed for ${item.name}`,
+					summary: `git log fallback (${gitRes.mode}) found no commits touching ${gitRes.path}:${startLine}-${endLine} through ${target.headSha.slice(0, 12)}.`,
+					evidence_ids: [],
+					coverage_ids: ["history-through-head"],
+					fact_type: "history_relation",
+					history_state: {
 						kind: "not_observed",
-						scope: `code-tracker-v2 track-chains for ${item.name}`,
+						scope: scopeDesc,
 						through_sha: target.headSha,
-					};
+					},
+				});
+				return;
+			}
+
+			const topCommits = gitRes.commits
+				.slice(0, 3)
+				.map((c) => `${c.commit_sha.slice(0, 8)}(${c.author_date.slice(0, 10)})`)
+				.join(", ");
+			const evId = addEvidence({
+				id: `ev-gitlog-${sha256Digest(`${item.name}:${gitRes.path}:${startLine}:${endLine}`).slice(7, 15)}`,
+				kind: "git_line_history",
+				producer: "git-log-fallback",
+				summary: `git log (${gitRes.mode}) ${gitRes.path}:${startLine}-${endLine} found ${gitRes.commits.length}${gitRes.truncated ? "+" : ""} commit(s) through ${target.headSha.slice(0, 12)}: ${topCommits}`,
+				locations: [{ path: gitRes.path, start_line: startLine, end_line: endLine, symbol: item.name }],
+				coverage_ids: ["history-through-head"],
+				commit_sha: target.headSha,
+			});
+
+			findings.push({
+				kind: "fact",
+				id: computeFindingId({
+					kind: "fact",
+					subject: item.name,
+					target: target.headSha,
+					relationOrRuleId: "git_line_history_observed",
+					sourceIdentity: `${gitRes.path}:${startLine}-${endLine}`,
+				}),
+				title: `Git line history observed for ${item.name}`,
+				summary: `git log -L fallback (${gitRes.mode}) observed ${gitRes.commits.length}${gitRes.truncated ? "+" : ""} commit(s) touching ${gitRes.path}:${startLine}-${endLine} through ${target.headSha.slice(0, 12)}.`,
+				evidence_ids: [evId],
+				coverage_ids: ["history-through-head"],
+				fact_type: "history_relation",
+				history_state: {
+					kind: "observed",
+					scope: scopeDesc,
+					through_sha: target.headSha,
+				},
+			});
+		};
+
+		const useGitLogDirectly =
+			manifest.history.analyzer.analyzer_id === "git-log-fallback" ||
+			!CODETRACKER_SUPPORTED_LANGUAGES.has(language) ||
+			historyFallback === "git_log" ||
+			(!ctUrl && historyFallback !== "none");
+
+		if (useGitLogDirectly) {
+			emitProgress(options?.onProgress, "[review] querying git log -L line-range history through head SHA");
+			const fallbackReason = !CODETRACKER_SUPPORTED_LANGUAGES.has(language)
+				? `Language ${language} is outside CodeTracker v2 support (C/CPP/JAVA only); using git log -L line-range fallback.`
+				: historyFallback === "git_log"
+					? "Explicit git_log history fallback selected; using git log -L line-range history."
+					: "CodeTracker v2 prepared history unavailable; using git log -L line-range fallback.";
+			for (const item of uniqueTargets) {
+				runGitLogForItem(item, fallbackReason);
+			}
+		} else if (ctUrl) {
+			emitProgress(options?.onProgress, "[review] querying code-tracker-v2 history through head SHA");
+			const ct = new CodeTrackerClient(ctUrl, req.backends?.timeoutMs);
+
+			for (const item of uniqueTargets) {
+				const chainRes = await ct.queryTrackChains(
+					{
+						repoId: ctRepoId,
+						name: item.name,
+						filePath: item.filePath,
+						logicalModule: item.module,
+						throughCommit: target.headSha,
+					},
+					options?.signal,
+				);
+				if (!chainRes.ok) {
+					if (chainRes.status === 404) {
+						const notObsState: HistoryState = {
+							kind: "not_observed",
+							scope: `code-tracker-v2 track-chains for ${item.name}`,
+							through_sha: target.headSha,
+						};
+						findings.push({
+							kind: "fact",
+							id: computeFindingId({
+								kind: "fact",
+								subject: item.name,
+								target: target.headSha,
+								relationOrRuleId: "history_not_observed",
+								sourceIdentity: item.filePath ?? "code-tracker-v2",
+							}),
+							title: `No prior tracked history for ${item.name}`,
+							summary: `Declared CodeTracker v2 history through ${target.headSha.slice(0, 12)} contains no matching identifier chain.`,
+							evidence_ids: [],
+							coverage_ids: ["history-through-head"],
+							fact_type: "history_relation",
+							history_state: notObsState,
+						});
+					} else {
+						partial = true;
+						if (historyFallback === "auto") {
+							runGitLogForItem(
+								item,
+								`CodeTracker v2 query failed (${chainRes.code}); fell back to git log -L line-range history.`,
+							);
+						} else {
+							findings.push({
+								kind: "unknown",
+								id: computeFindingId({
+									kind: "unknown",
+									subject: item.name,
+									target: target.headSha,
+									relationOrRuleId: "history_query_failed",
+									sourceIdentity: item.filePath ?? "code-tracker-v2",
+								}),
+								title: `History query failed for ${item.name}`,
+								summary: `CodeTracker v2 returned ${chainRes.code}: ${chainRes.message}`,
+								evidence_ids: [],
+								coverage_ids: ["history-through-head"],
+								unknown_reason: "query_failed",
+								history_state: {
+									kind: "unknown",
+									scope: `code-tracker-v2 track-chains for ${item.name}`,
+									reason: `${chainRes.code}: ${chainRes.message}`,
+								},
+							});
+						}
+					}
+					continue;
+				}
+
+				// Guard against lookahead leakage when backend has not enforced throughCommit cutoff.
+				if (!chainRes.data.cutoffEnforced) {
+					partial = true;
+					diagnostics.push({
+						stage: "history",
+						code: "HISTORY_CUTOFF_UNSUPPORTED",
+						severity: "warning",
+						message: `CodeTracker v2 did not confirm cutoffEnforced=true for throughCommit=${target.headSha}; refusing unfiltered chain to prevent lookahead leakage.`,
+					});
+					if (historyFallback === "auto") {
+						runGitLogForItem(
+							item,
+							"CodeTracker v2 did not confirm head cutoff enforcement; fell back to git log -L line-range history strictly through head SHA.",
+						);
+					} else {
+						findings.push({
+							kind: "unknown",
+							id: computeFindingId({
+								kind: "unknown",
+								subject: item.name,
+								target: target.headSha,
+								relationOrRuleId: "history_cutoff_unsupported",
+								sourceIdentity: item.filePath ?? "code-tracker-v2",
+							}),
+							title: `Historical cutoff unverified for ${item.name}`,
+							summary: "CodeTracker v2 response did not confirm head SHA cutoff enforcement; excluded to avoid lookahead bias.",
+							evidence_ids: [],
+							coverage_ids: ["history-through-head"],
+							unknown_reason: "coverage_missing",
+							history_state: {
+								kind: "unknown",
+								scope: `code-tracker-v2 track-chains for ${item.name}`,
+								reason: "HISTORY_CUTOFF_UNSUPPORTED",
+							},
+						});
+					}
+					continue;
+				}
+
+				if (chainRes.data.chains.length === 0) {
 					findings.push({
 						kind: "fact",
 						id: computeFindingId({
@@ -1311,156 +1754,82 @@ export async function runReview(
 							sourceIdentity: item.filePath ?? "code-tracker-v2",
 						}),
 						title: `No prior tracked history for ${item.name}`,
-						summary: `Declared CodeTracker v2 history through ${target.headSha.slice(0, 12)} contains no matching identifier chain.`,
+						summary: `Complete declared history through ${target.headSha.slice(0, 12)} observed no prior chain for ${item.name}.`,
 						evidence_ids: [],
 						coverage_ids: ["history-through-head"],
 						fact_type: "history_relation",
-						history_state: notObsState,
+						history_state: {
+							kind: "not_observed",
+							scope: `code-tracker-v2 track-chains for ${item.name}`,
+							through_sha: target.headSha,
+						},
 					});
 				} else {
-					partial = true;
-					findings.push({
-						kind: "unknown",
-						id: computeFindingId({
-							kind: "unknown",
-							subject: item.name,
-							target: target.headSha,
-							relationOrRuleId: "history_query_failed",
-							sourceIdentity: item.filePath ?? "code-tracker-v2",
-						}),
-						title: `History query failed for ${item.name}`,
-						summary: `CodeTracker v2 returned ${chainRes.code}: ${chainRes.message}`,
-						evidence_ids: [],
+					const primary = chainRes.data.chains[0];
+					const evId = addEvidence({
+						id: `ev-hist-${sha256Digest(`${item.name}:${item.filePath ?? ""}`).slice(7, 15)}`,
+						kind: "history_event",
+						producer: "code-tracker-v2",
+						summary: `Observed ${chainRes.data.chains.length} lineage chain(s) for ${primary.name} (length=${primary.trackChainLength}) through ${target.headSha.slice(0, 12)}`,
+						locations: primary.filePath ? [{ path: primary.filePath, start_line: 1, symbol: primary.name }] : [],
 						coverage_ids: ["history-through-head"],
-						unknown_reason: "query_failed",
+						commit_sha: target.headSha,
+					});
+					findings.push({
+						kind: "fact",
+						id: computeFindingId({
+							kind: "fact",
+							subject: primary.name,
+							target: target.headSha,
+							relationOrRuleId: "history_observed",
+							sourceIdentity: primary.filePath ?? "code-tracker-v2",
+						}),
+						title: `Historical lineage observed for ${primary.name}`,
+						summary: `CodeTracker v2 observed ${primary.trackChainLength} historical event(s) through ${target.headSha.slice(0, 12)}.`,
+						evidence_ids: [evId],
+						coverage_ids: ["history-through-head"],
+						fact_type: "history_relation",
 						history_state: {
-							kind: "unknown",
-							scope: `code-tracker-v2 track-chains for ${item.name}`,
-							reason: `${chainRes.code}: ${chainRes.message}`,
+							kind: "observed",
+							scope: `code-tracker-v2 track-chains for ${primary.name}`,
+							through_sha: target.headSha,
 						},
 					});
 				}
-				continue;
 			}
 
-			// Guard against lookahead leakage when backend has not enforced throughCommit cutoff.
-			if (!chainRes.data.cutoffEnforced) {
-				partial = true;
-				diagnostics.push({
-					stage: "history",
-					code: "HISTORY_CUTOFF_UNSUPPORTED",
-					severity: "warning",
-					message: `CodeTracker v2 did not confirm cutoffEnforced=true for throughCommit=${target.headSha}; downgraded to unknown to prevent lookahead leakage.`,
-				});
-				findings.push({
-					kind: "unknown",
-					id: computeFindingId({
-						kind: "unknown",
-						subject: item.name,
-						target: target.headSha,
-						relationOrRuleId: "history_cutoff_unsupported",
-						sourceIdentity: item.filePath ?? "code-tracker-v2",
-					}),
-					title: `Historical cutoff unverified for ${item.name}`,
-					summary: "CodeTracker v2 response did not confirm head SHA cutoff enforcement; excluded to avoid lookahead bias.",
-					evidence_ids: [],
-					coverage_ids: ["history-through-head"],
-					unknown_reason: "coverage_missing",
-					history_state: {
-						kind: "unknown",
-						scope: `code-tracker-v2 track-chains for ${item.name}`,
-						reason: "HISTORY_CUTOFF_UNSUPPORTED",
-					},
-				});
-				continue;
-			}
-
-			if (chainRes.data.chains.length === 0) {
-				findings.push({
-					kind: "fact",
-					id: computeFindingId({
-						kind: "fact",
-						subject: item.name,
-						target: target.headSha,
-						relationOrRuleId: "history_not_observed",
-						sourceIdentity: item.filePath ?? "code-tracker-v2",
-					}),
-					title: `No prior tracked history for ${item.name}`,
-					summary: `Complete declared history through ${target.headSha.slice(0, 12)} observed no prior chain for ${item.name}.`,
-					evidence_ids: [],
-					coverage_ids: ["history-through-head"],
-					fact_type: "history_relation",
-					history_state: {
-						kind: "not_observed",
-						scope: `code-tracker-v2 track-chains for ${item.name}`,
-						through_sha: target.headSha,
-					},
-				});
-			} else {
-				const primary = chainRes.data.chains[0];
-				const evId = addEvidence({
-					id: `ev-hist-${sha256Digest(`${item.name}:${item.filePath ?? ""}`).slice(7, 15)}`,
-					kind: "history_event",
-					producer: "code-tracker-v2",
-					summary: `Observed ${chainRes.data.chains.length} lineage chain(s) for ${primary.name} (length=${primary.trackChainLength}) through ${target.headSha.slice(0, 12)}`,
-					locations: primary.filePath ? [{ path: primary.filePath, start_line: 1, symbol: primary.name }] : [],
-					coverage_ids: ["history-through-head"],
-					commit_sha: target.headSha,
-				});
-				findings.push({
-					kind: "fact",
-					id: computeFindingId({
-						kind: "fact",
-						subject: primary.name,
-						target: target.headSha,
-						relationOrRuleId: "history_observed",
-						sourceIdentity: primary.filePath ?? "code-tracker-v2",
-					}),
-					title: `Historical lineage observed for ${primary.name}`,
-					summary: `CodeTracker v2 observed ${primary.trackChainLength} historical event(s) through ${target.headSha.slice(0, 12)}.`,
-					evidence_ids: [evId],
-					coverage_ids: ["history-through-head"],
-					fact_type: "history_relation",
-					history_state: {
-						kind: "observed",
-						scope: `code-tracker-v2 track-chains for ${primary.name}`,
-						through_sha: target.headSha,
-					},
-				});
-			}
-		}
-
-		// Query clone diff & function splits as explicit derived/risk evidence (never conflated with identity continuity or rule violation)
-		const cloneRes = await ct.queryCloneDiff(target.repoRoot, target.headSha, options?.signal);
-		if (cloneRes.ok && (cloneRes.data.addClones?.length ?? 0) > 0) {
-			for (const clone of cloneRes.data.addClones!.slice(0, 5)) {
-				const src = clone.source || "unknown_source";
-				const dst = clone.target || "unknown_target";
-				const evId = addEvidence({
-					id: `ev-clone-${sha256Digest(`${src}:${dst}`).slice(7, 15)}`,
-					kind: "clone_diff",
-					producer: "code-tracker-v2",
-					summary: `Added clone derivation ${src} -> ${dst} (separate from logical identity continuity)`,
-					locations: clone.path ? [{ path: clone.path, start_line: clone.line ?? 1 }] : [],
-					coverage_ids: ["history-through-head"],
-					commit_sha: target.headSha,
-				});
-				findings.push({
-					kind: "risk_candidate",
-					id: computeFindingId({
+			// Query clone diff as explicit derived/risk evidence (never conflated with identity continuity or rule violation)
+			const cloneRes = await ct.queryCloneDiff(target.repoRoot, target.headSha, options?.signal);
+			if (cloneRes.ok && (cloneRes.data.addClones?.length ?? 0) > 0) {
+				for (const clone of cloneRes.data.addClones!.slice(0, 5)) {
+					const src = clone.source || "unknown_source";
+					const dst = clone.target || "unknown_target";
+					const evId = addEvidence({
+						id: `ev-clone-${sha256Digest(`${src}:${dst}`).slice(7, 15)}`,
+						kind: "clone_diff",
+						producer: "code-tracker-v2",
+						summary: `Added clone derivation ${src} -> ${dst} (separate from logical identity continuity)`,
+						locations: clone.path ? [{ path: clone.path, start_line: clone.line ?? 1 }] : [],
+						coverage_ids: ["history-through-head"],
+						commit_sha: target.headSha,
+					});
+					findings.push({
 						kind: "risk_candidate",
-						subject: src,
-						target: dst,
-						relationOrRuleId: "clone_derivation",
-						sourceIdentity: clone.path ?? "code-tracker-v2",
-					}),
-					title: `Derived clone pair added: ${src} -> ${dst}`,
-					summary:
-						"Clone derivation is tracked separately from logical identity continuity and is not a confirmed rule violation without an explicit rule.",
-					evidence_ids: [evId],
-					coverage_ids: ["history-through-head"],
-					reason: "CodeTracker v2 clone diff reported a newly introduced clone pair in head commit.",
-				});
+						id: computeFindingId({
+							kind: "risk_candidate",
+							subject: src,
+							target: dst,
+							relationOrRuleId: "clone_derivation",
+							sourceIdentity: clone.path ?? "code-tracker-v2",
+						}),
+						title: `Derived clone pair added: ${src} -> ${dst}`,
+						summary:
+							"Clone derivation is tracked separately from logical identity continuity and is not a confirmed rule violation without an explicit rule.",
+						evidence_ids: [evId],
+						coverage_ids: ["history-through-head"],
+						reason: "CodeTracker v2 clone diff reported a newly introduced clone pair in head commit.",
+					});
+				}
 			}
 		}
 	}
@@ -1485,7 +1854,7 @@ export async function runReview(
 		analyzerConfigDigest: analysis.config_digest,
 		rulesetDigest: rulesetMeta.digest,
 		parentStrategy: target.parentStrategy,
-		budget: { ...budget, maxHistoryEntities },
+		budget: { ...budget, maxHistoryEntities, maxGitLogCommits, historyFallback },
 	});
 
 	const hasErrorDiag = diagnostics.some((d) => d.severity === "error");
@@ -1563,4 +1932,65 @@ export function runFindingDetail(req: FindingDetailRequest): CliActionResult {
 		};
 	}
 	return { exitCode: EXIT_OK, payload: detail };
+}
+
+export function runGitLineHistory(req: GitLineHistoryRequest): CliActionResult {
+	const resolved = resolveSingleCommitSha(req.cwd, req.through);
+	if (!resolved.ok) {
+		return {
+			exitCode: EXIT_INVALID_INPUT,
+			payload: makeErrorPayload(resolved.code, resolved.message, "resolve_refs"),
+		};
+	}
+
+	const result = queryGitLineHistory(resolved.repoRoot, {
+		path: req.path,
+		startLine: req.start_line,
+		endLine: req.end_line,
+		throughSha: resolved.sha,
+		maxCommits: req.max_commits,
+	});
+	if (!result.ok) {
+		return {
+			exitCode: EXIT_INVALID_INPUT,
+			payload: makeErrorPayload(result.code, result.message, "history"),
+		};
+	}
+
+	const repoId = req.repo_id || resolved.repoRoot.split(/[\\/]/).pop() || "repo";
+	const diagnostics: DiagnosticRecord[] = [];
+	if (result.fallbackNote) {
+		diagnostics.push({
+			stage: "history",
+			code: "GIT_LOG_FILE_FOLLOW_FALLBACK",
+			severity: "warning",
+			message: result.fallbackNote,
+			commit_sha: resolved.sha,
+		});
+	}
+	if (result.truncated) {
+		diagnostics.push({
+			stage: "history",
+			code: "GIT_LOG_HISTORY_TRUNCATED",
+			severity: "warning",
+			message: `Line history truncated at max_commits=${req.max_commits ?? 20}.`,
+			commit_sha: resolved.sha,
+		});
+	}
+
+	const response: GitLineHistoryResponse = {
+		kind: "git_line_history",
+		protocol_version: 1,
+		repository: { id: repoId, fingerprint: resolved.repoFingerprint },
+		through_sha: resolved.sha,
+		path: result.path,
+		start_line: result.startLine,
+		end_line: result.endLine,
+		mode: result.mode,
+		cutoff_enforced: true,
+		truncated: result.truncated,
+		commits: result.commits,
+		diagnostics,
+	};
+	return { exitCode: EXIT_OK, payload: response };
 }

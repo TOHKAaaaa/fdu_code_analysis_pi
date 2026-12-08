@@ -18,6 +18,8 @@ export const EXIT_BACKEND_FAILURE = 5;
 export const EXIT_CANCELLED = 130;
 
 export type LanguageCode = "C" | "CPP" | "JAVA" | "TYPESCRIPT" | "PYTHON";
+export const CODETRACKER_SUPPORTED_LANGUAGES: ReadonlySet<LanguageCode> = new Set<LanguageCode>(["C", "CPP", "JAVA"]);
+export type HistoryFallbackMode = "auto" | "git_log" | "none";
 export type OsanaProfileId =
 	| "c-build-v1"
 	| "cpp-build-v1"
@@ -165,7 +167,8 @@ export type EvidenceKind =
 	| "co_change"
 	| "clone_diff"
 	| "function_split"
-	| "responsibility_tag";
+	| "responsibility_tag"
+	| "git_line_history";
 
 export interface EvidenceReference {
 	id: string;
@@ -271,7 +274,33 @@ export interface FindingDetailResponse {
 	evidence?: EvidenceReference[];
 }
 
-export type ProtocolDocument = PreparationManifest | ReadinessResponse | ReviewEnvelope | FindingDetailResponse;
+export interface GitLineHistoryCommit {
+	commit_sha: string;
+	author_date: string;
+	subject: string;
+}
+
+export interface GitLineHistoryResponse {
+	kind: "git_line_history";
+	protocol_version: 1;
+	repository: RepoIdentity;
+	through_sha: string;
+	path: string;
+	start_line: number;
+	end_line: number;
+	mode: "line_range" | "file_follow";
+	cutoff_enforced: true;
+	truncated: boolean;
+	commits: GitLineHistoryCommit[];
+	diagnostics: DiagnosticRecord[];
+}
+
+export type ProtocolDocument =
+	| PreparationManifest
+	| ReadinessResponse
+	| ReviewEnvelope
+	| FindingDetailResponse
+	| GitLineHistoryResponse;
 
 export interface ConstraintSelector {
 	path?: string;

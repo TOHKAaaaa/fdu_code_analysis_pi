@@ -5,12 +5,13 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { runFindingDetail, runPrepare, runReadiness, runReview } from "../engine.ts";
+import { runFindingDetail, runGitLineHistory, runPrepare, runReadiness, runReview } from "../engine.ts";
 import {
 	EXIT_INVALID_INPUT,
 	EXIT_NOT_READY,
 	EXIT_OK,
 	EXIT_PARTIAL,
+	type GitLineHistoryResponse,
 	type PreparationManifest,
 	type ReadinessResponse,
 	type ReviewEnvelope,
@@ -490,20 +491,38 @@ test("end-to-end prepare -> readiness -> review -> finding detail with dual-back
 		assert.equal(budgetReview.outcome, "partial");
 		assert.ok(budgetReview.findings.some((f) => f.kind === "unknown" && f.unknown_reason === "budget_reached"));
 
-		// 9. Missing cutoffEnforced on CodeTracker v2 downgrades history to unknown and outcome=partial
+		// 9. Missing cutoffEnforced on CodeTracker v2:
+		//    - strict mode (history_fallback="none") downgrades to unknown
+		//    - auto mode (default) falls back to git log -L strictly through head SHA
 		mocks.flags.ctCutoffEnforced = false;
-		const cutoffRes = await runReview({
+		const cutoffStrictRes = await runReview({
 			cwd: fixture.repoDir,
 			base: fixture.baseSha,
 			head: fixture.headSha,
 			profile: "java-bytecode-v1",
+			history_fallback: "none",
 			backends: { osanaBaseUrl: mocks.osanaUrl, codeTrackerBaseUrl: mocks.ctUrl },
 			store_dir: storeDir,
 			budget: { max_depth: 3, max_nodes: 100, max_edges: 100, max_history_entities: 5 },
 		});
-		assert.equal(cutoffRes.exitCode, EXIT_PARTIAL);
-		const cutoffReview = cutoffRes.payload as ReviewEnvelope;
-		assert.ok(cutoffReview.diagnostics.some((d) => d.code === "HISTORY_CUTOFF_UNSUPPORTED"));
+		assert.equal(cutoffStrictRes.exitCode, EXIT_PARTIAL);
+		const cutoffStrictReview = cutoffStrictRes.payload as ReviewEnvelope;
+		assert.ok(cutoffStrictReview.diagnostics.some((d) => d.code === "HISTORY_CUTOFF_UNSUPPORTED"));
+
+		const cutoffFallbackRes = await runReview({
+			cwd: fixture.repoDir,
+			base: fixture.baseSha,
+			head: fixture.headSha,
+			profile: "java-bytecode-v1",
+			history_fallback: "auto",
+			backends: { osanaBaseUrl: mocks.osanaUrl, codeTrackerBaseUrl: mocks.ctUrl },
+			store_dir: storeDir,
+			budget: { max_depth: 3, max_nodes: 100, max_edges: 100, max_history_entities: 5 },
+		});
+		assert.equal(cutoffFallbackRes.exitCode, EXIT_PARTIAL);
+		const cutoffFallbackReview = cutoffFallbackRes.payload as ReviewEnvelope;
+		assert.ok(cutoffFallbackReview.diagnostics.some((d) => d.code === "HISTORY_FALLBACK_GIT_LOG"));
+		assert.ok(cutoffFallbackReview.evidence.some((e) => e.kind === "git_line_history" && e.producer === "git-log-fallback"));
 
 		// 10. Merge commit without parent strategy is rejected (exit 2)
 		const mergeRejected = await runReadiness({
@@ -526,15 +545,19 @@ test("end-to-end prepare -> readiness -> review -> finding detail with dual-back
 		});
 		assert.equal(traversalRes.exitCode, EXIT_INVALID_INPUT);
 
-		// 12. Missing CodeTracker commit-coverage endpoint marks preparation partial (never ready)
+		// 12. Missing CodeTracker commit-coverage endpoint:
+		//     - strict mode ("none") marks preparation partial (never ready)
+		//     - auto mode falls back cleanly to git-log-fallback (ready with partial history coverage + warning)
 		mocks.flags.ctCoverageMissingEndpoint = true;
 		const storeDir2 = mkdtempSync(join(tmpdir(), "arch-review-store-nocov-"));
+		const storeDir3 = mkdtempSync(join(tmpdir(), "arch-review-store-autofallback-"));
 		try {
 			const partialPrep = await runPrepare({
 				cwd: fixture.repoDir,
 				base: fixture.baseSha,
 				head: fixture.headSha,
 				profile: "java-bytecode-v1",
+				history_fallback: "none",
 				backends: { osanaBaseUrl: mocks.osanaUrl, codeTrackerBaseUrl: mocks.ctUrl },
 				store_dir: storeDir2,
 			});
@@ -542,12 +565,268 @@ test("end-to-end prepare -> readiness -> review -> finding detail with dual-back
 			const partialManifest = partialPrep.payload as PreparationManifest;
 			assert.equal(partialManifest.readiness, "partial");
 			assert.ok(partialManifest.history.diagnostics.some((d) => d.code === "COMMIT_COVERAGE_UNAVAILABLE"));
+
+			const autoPrep = await runPrepare({
+				cwd: fixture.repoDir,
+				base: fixture.baseSha,
+				head: fixture.headSha,
+				profile: "java-bytecode-v1",
+				history_fallback: "auto",
+				backends: { osanaBaseUrl: mocks.osanaUrl, codeTrackerBaseUrl: mocks.ctUrl },
+				store_dir: storeDir3,
+			});
+			assert.equal(autoPrep.exitCode, EXIT_OK);
+			const autoManifest = autoPrep.payload as PreparationManifest;
+			assert.equal(autoManifest.readiness, "ready");
+			assert.equal(autoManifest.history.analyzer.analyzer_id, "git-log-fallback");
+			assert.ok(autoManifest.history.diagnostics.some((d) => d.code === "HISTORY_FALLBACK_GIT_LOG"));
+			assert.equal(validateProtocolDocument(autoManifest).ok, true);
 		} finally {
 			rmSync(storeDir2, { recursive: true, force: true });
+			rmSync(storeDir3, { recursive: true, force: true });
 		}
 	} finally {
 		await mocks.close();
 		fixture.cleanup();
+		rmSync(storeDir, { recursive: true, force: true });
+	}
+});
+
+test("git log -L fallback isolates line ranges, enforces head cutoff, and auto-activates for TypeScript", async () => {
+	const repoDir = mkdtempSync(join(tmpdir(), "arch-review-ts-gitlog-"));
+	const storeDir = mkdtempSync(join(tmpdir(), "arch-review-ts-store-"));
+
+	// Build a multi-commit TypeScript repository with two distinct functions and a post-head commit.
+	git(repoDir, ["init"]);
+	git(repoDir, ["config", "user.email", "test@example.com"]);
+	git(repoDir, ["config", "user.name", "Test User"]);
+	mkdirSync(join(repoDir, "src"), { recursive: true });
+
+	writeFileSync(
+		join(repoDir, "src", "service.ts"),
+		[
+			"export function fnA() {",
+			"  return 1;",
+			"}",
+			"",
+			"export function fnB() {",
+			"  return 10;",
+			"}",
+		].join("\n") + "\n",
+		"utf8",
+	);
+	git(repoDir, ["add", "."]);
+	git(repoDir, ["commit", "-m", "init fnA and fnB"]);
+	const c1 = git(repoDir, ["rev-parse", "HEAD"]);
+
+	writeFileSync(
+		join(repoDir, "src", "service.ts"),
+		[
+			"export function fnA() {",
+			"  return 1;",
+			"}",
+			"",
+			"export function fnB() {",
+			"  return 20;",
+			"}",
+		].join("\n") + "\n",
+		"utf8",
+	);
+	git(repoDir, ["add", "."]);
+	git(repoDir, ["commit", "-m", "update fnB only"]);
+	const c2 = git(repoDir, ["rev-parse", "HEAD"]);
+
+	writeFileSync(
+		join(repoDir, "src", "service.ts"),
+		[
+			"export function fnA() {",
+			"  return 2;",
+			"}",
+			"",
+			"export function fnB() {",
+			"  return 20;",
+			"}",
+		].join("\n") + "\n",
+		"utf8",
+	);
+	git(repoDir, ["add", "."]);
+	git(repoDir, ["commit", "-m", "update fnA at head"]);
+	const headSha = git(repoDir, ["rev-parse", "HEAD"]);
+
+	// Post-head commit touching fnA: must NEVER leak when through=headSha.
+	writeFileSync(
+		join(repoDir, "src", "service.ts"),
+		[
+			"export function fnA() {",
+			"  return 999;",
+			"}",
+			"",
+			"export function fnB() {",
+			"  return 20;",
+			"}",
+		].join("\n") + "\n",
+		"utf8",
+	);
+	git(repoDir, ["add", "."]);
+	git(repoDir, ["commit", "-m", "post-head secret future edit to fnA"]);
+	const futureSha = git(repoDir, ["rev-parse", "HEAD"]);
+
+	// Minimal Osana Py mock for typescript-node-v1 (no CodeTracker v2 configured at all!)
+	const analysisId = "f".repeat(64);
+	const prepared = new Set<string>();
+	const osanaServer: Server = createServer((req, res) => {
+		const url = new URL(req.url || "/", "http://127.0.0.1");
+		const sendJson = (status: number, body: unknown) => {
+			res.writeHead(status, { "content-type": "application/json" });
+			res.end(JSON.stringify(body));
+		};
+		if (req.method === "GET" && url.pathname === "/analysis/snapshots") {
+			const commit = url.searchParams.get("commit") || "";
+			return sendJson(200, {
+				repo_id: "ts-fixture",
+				resolved_sha: commit,
+				profile: "typescript-node-v1",
+				snapshots: prepared.has(commit)
+					? [{ snapshot_id: `snap-${commit.slice(0, 8)}`, analysis_id: analysisId, state: "READY", active: true, symbols: 2, relations: 1 }]
+					: [],
+			});
+		}
+		if (req.method === "POST" && url.pathname === "/analysis/jobs") {
+			const chunks: Buffer[] = [];
+			req.on("data", (c: Buffer) => chunks.push(c));
+			req.on("end", () => {
+				const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { repo_id: string; ref: string; profile: string };
+				prepared.add(body.ref);
+				sendJson(202, {
+					job_id: `job-${body.ref.slice(0, 8)}`,
+					repo_id: body.repo_id,
+					resolved_sha: body.ref,
+					profile: body.profile,
+					analysis_id: analysisId,
+					state: "READY",
+					phase: "published",
+					attempt: 1,
+					snapshot_id: `snap-${body.ref.slice(0, 8)}`,
+					provider_states: { jelly: "COMPLETE", ts_source: "COMPLETE" },
+					diagnostics: [],
+				});
+			});
+			return;
+		}
+		if (req.method === "GET" && url.pathname === "/analysis/delta") {
+			return sendJson(200, {
+				repo_id: "ts-fixture",
+				profile: "typescript-node-v1",
+				base_sha: c2,
+				target_sha: headSha,
+				basis: { kind: "explicit", parent: null },
+				base_snapshot_id: `snap-${c2.slice(0, 8)}`,
+				target_snapshot_id: `snap-${headSha.slice(0, 8)}`,
+				symbols: { added: [], removed: [], updated: [] },
+				relations: {
+					added: [
+						{
+							source_id: "ts-fnA",
+							target_id: "ts-helper",
+							source_symbol: "service.fnA",
+							target_symbol: "helper.calc",
+							source_path: "src/service.ts",
+							source_line: 1,
+							source_end_line: 3,
+							capability: { language: "typescript", relation: "CALL", subtype: "runtime_call" },
+							target_semantics: "may",
+						},
+					],
+					removed: [],
+					updated: [],
+				},
+				ambiguous_symbol_groups: 0,
+				ambiguous_relation_groups: 0,
+				unavailable_sources: { base: [], target: [] },
+			});
+		}
+		if (req.method === "POST" && url.pathname.endsWith("/query-v2")) {
+			return sendJson(200, { snapshot_id: `snap-${headSha.slice(0, 8)}`, result_count: 0, results: [] });
+		}
+		sendJson(404, { error: "not found" });
+	});
+
+	await new Promise<void>((r) => osanaServer.listen(0, "127.0.0.1", () => r()));
+	const osanaUrl = `http://127.0.0.1:${(osanaServer.address() as { port: number }).port}`;
+
+	try {
+		// 1. Direct git-history query on fnA (lines 1-3) through headSha: sees headSha and c1, NOT c2 (fnB) and NOT futureSha!
+		const fnAHist = runGitLineHistory({
+			cwd: repoDir,
+			path: "src/service.ts",
+			start_line: 1,
+			end_line: 3,
+			through: headSha,
+		});
+		assert.equal(fnAHist.exitCode, EXIT_OK);
+		assert.equal(validateProtocolDocument(fnAHist.payload).ok, true);
+		const histDoc = fnAHist.payload as GitLineHistoryResponse;
+		assert.equal(histDoc.mode, "line_range");
+		assert.equal(histDoc.cutoff_enforced, true);
+		assert.deepEqual(
+			histDoc.commits.map((c) => c.commit_sha),
+			[headSha, c1],
+		);
+		assert.equal(histDoc.commits.some((c) => c.commit_sha === c2), false, "fnB-only commit must not appear in fnA line range");
+		assert.equal(histDoc.commits.some((c) => c.commit_sha === futureSha), false, "post-head commit must never leak");
+
+		// 2. Truncation check with max_commits=1
+		const truncHist = runGitLineHistory({
+			cwd: repoDir,
+			path: "src/service.ts",
+			start_line: 1,
+			end_line: 3,
+			through: headSha,
+			max_commits: 1,
+		});
+		assert.equal(truncHist.exitCode, EXIT_OK);
+		assert.equal((truncHist.payload as GitLineHistoryResponse).truncated, true);
+
+		// 3. Path traversal and invalid line range rejected
+		const badPath = runGitLineHistory({ cwd: repoDir, path: "../outside.ts", start_line: 1, end_line: 2, through: headSha });
+		assert.equal(badPath.exitCode, EXIT_INVALID_INPUT);
+		const badLines = runGitLineHistory({ cwd: repoDir, path: "src/service.ts", start_line: 5, end_line: 2, through: headSha });
+		assert.equal(badLines.exitCode, EXIT_INVALID_INPUT);
+
+		// 4. TypeScript prepare + review auto-selects git-log-fallback without CodeTracker v2
+		const prep = await runPrepare({
+			cwd: repoDir,
+			base: c2,
+			head: headSha,
+			profile: "typescript-node-v1",
+			backends: { osanaBaseUrl: osanaUrl },
+			store_dir: storeDir,
+		});
+		assert.equal(prep.exitCode, EXIT_OK);
+		const manifest = prep.payload as PreparationManifest;
+		assert.equal(manifest.readiness, "ready");
+		assert.equal(manifest.history.analyzer.analyzer_id, "git-log-fallback");
+		assert.equal(manifest.history.cutoff_enforced, true);
+		assert.equal(validateProtocolDocument(manifest).ok, true);
+
+		const rev = await runReview({
+			cwd: repoDir,
+			base: c2,
+			head: headSha,
+			profile: "typescript-node-v1",
+			backends: { osanaBaseUrl: osanaUrl },
+			store_dir: storeDir,
+		});
+		assert.equal(rev.exitCode, EXIT_OK);
+		const review = rev.payload as ReviewEnvelope;
+		assert.equal(validateProtocolDocument(review).ok, true);
+		assert.ok(review.diagnostics.some((d) => d.code === "HISTORY_FALLBACK_GIT_LOG"));
+		const gitEv = review.evidence.find((e) => e.kind === "git_line_history" && e.producer === "git-log-fallback");
+		assert.ok(gitEv, "expected git_line_history evidence from git-log-fallback");
+		assert.equal(gitEv.summary.includes(futureSha.slice(0, 8)), false, "post-head commit must not leak into review evidence");
+	} finally {
+		await new Promise<void>((r) => osanaServer.close(() => r()));
+		rmSync(repoDir, { recursive: true, force: true });
 		rmSync(storeDir, { recursive: true, force: true });
 	}
 });

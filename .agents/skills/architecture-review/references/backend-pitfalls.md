@@ -51,4 +51,8 @@ Check every item below before promoting a candidate finding or writing strong co
 14. **Materialized `function_split_pair` Absence != Negative Proof**:
     - Missing records in materialized `function_split_pair` mean "no positive materialized fact", not "confirmed no split". Only the real-time `GET /api/v1/function-splits` endpoint reports `COMPLETED` vs `INCOMPLETE`.
 15. **Head Cutoff Enforcement (Preventing Lookahead Bias)**:
-    - Any history query whose backend does not enforce `throughCommit <= head_sha` (`cutoffEnforced !== true`) leaks post-head fixes/refactorings and must be treated as `unknown`.
+    - Any history query whose backend does not enforce `throughCommit <= head_sha` (`cutoffEnforced !== true`) leaks post-head fixes/refactorings and must be treated as `unknown` (or fall back to `git log -L ... <head_sha>` when `history_fallback: "auto"` is active).
+16. **Language & Real-Time Scope (`git log -L` Fallback Limits)**:
+    - CodeTracker v2 requires offline repository scanning into MySQL and currently supports **C, C++, and Java only**.
+    - For **TypeScript, Python**, or unscanned/unavailable repositories, the adapter falls back to `git log -L <start>,<end>:<path> <head_sha>` (`producer: "git-log-fallback"`), and the agent may also call `get_git_line_history`.
+    - `git log -L` strictly enforces `through_sha = head_sha` (zero lookahead bias), but it **cannot** track cross-file method moves (`unified_id`), compute `co-change` pairs, or detect code clones. If `git log -L` falls back to file-level `--follow` (`GIT_LOG_FILE_FOLLOW_FALLBACK`) or truncates at `max_commits` (`GIT_LOG_HISTORY_TRUNCATED`), report the exact scope limit instead of claiming full symbol lineage.

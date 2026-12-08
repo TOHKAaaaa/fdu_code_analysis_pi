@@ -5,7 +5,7 @@ description: Review a code change for architecture constraints using prepared Os
 
 # Architecture Review
 
-Use this workflow only when the Pi `architecture-review` Extension (`check_architecture_readiness`, `review_architecture_change`, `get_architecture_finding`) is available. Do not substitute ad-hoc shell queries, direct MySQL/Neo4j connections, or manual guessing for missing analyzer outputs.
+Use this workflow only when the Pi `architecture-review` Extension (`check_architecture_readiness`, `review_architecture_change`, `get_architecture_finding`, `get_git_line_history`) is available. Do not substitute ad-hoc shell queries, direct MySQL/Neo4j connections, or manual guessing for missing analyzer outputs.
 
 Before interpreting ambiguous candidates, rename/clone history, or spatial `may` relations, read:
 - `references/backend-pitfalls.md` — concrete traps in Osana Py and CodeTracker v2 semantics
@@ -16,7 +16,7 @@ Before interpreting ambiguous candidates, rename/clone history, or spatial `may`
 Treat evidence strictly in three layers (never conflate them):
 
 1. **Layer 1 — Fixed-SHA Git Source (Ground Truth & Falsifier)**: Source code read at exact `base_sha` or `head_sha` via read-only `git show <sha>:<path>` / `git grep <sha>`. Never rely on mutable working-tree `HEAD`. When Layer 2 conflicts with Layer 1, Layer 1 wins.
-2. **Layer 2 — Analyzer Artifacts (Osana Py + CodeTracker v2)**: Typed dependency snapshots, `/analysis/delta`, bounded impact propagation, `track-chains`, `co-change`, `clone/diff`, `function-splits`, and `tags`. These are algorithmic outputs with declared coverage limits, not infallible proof.
+2. **Layer 2 — Analyzer Artifacts (Osana Py + CodeTracker v2 / `git-log-fallback`)**: Typed dependency snapshots, `/analysis/delta`, bounded impact propagation, `track-chains`, `co-change`, `clone/diff`, `function-splits`, and `tags` (CodeTracker v2 covers pre-scanned **C/C++/Java** only; non-C/C++/Java languages such as TypeScript/Python or unscanned repos fall back to read-only `git log -L <start>,<end>:<path> <head_sha>` via `git-log-fallback` and `get_git_line_history`). These are algorithmic outputs with declared coverage limits, not infallible proof.
 3. **Layer 3 — Commit Messages & Comments (Author Intent Only)**: Useful only as stated motivation ("author-stated intent"), never as proof of compliance, runtime impact, or violation.
 
 ## Workflow
@@ -42,7 +42,7 @@ Treat evidence strictly in three layers (never conflate them):
    - Report the exact `outcome`, failed/truncated stages, and diagnostics prominently.
    - **Never** turn an empty finding list from a `partial`/`failed`/`cancelled` run into "no issue found".
 7. Call `get_architecture_finding(review_id, finding_id)` only for findings whose supporting evidence, source locations, or ambiguity need inspection. Never fabricate `finding.id` values or evidence when lookup fails.
-8. For high-impact `rule_violation` or `risk_candidate` items involving renames, overloads, `may`-calls, or `co-change`, perform targeted Layer-1 verification per `references/evidence-protocol.md` before finalizing conclusions.
+8. For high-impact `rule_violation` or `risk_candidate` items involving renames, overloads, `may`-calls, or `co-change`, perform targeted Layer-1 verification per `references/evidence-protocol.md` before finalizing conclusions. When inspecting line-range history for TypeScript/Python or an unscanned repository, use `get_git_line_history(path, start_line, end_line, through=head_sha)` and explicitly disclose that line-range Git history lacks cross-file `unified_id`, `co-change`, and clone semantics.
 
 ## Classification and Wording Rules
 
